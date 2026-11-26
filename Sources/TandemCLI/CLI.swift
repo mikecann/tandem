@@ -229,13 +229,30 @@ struct CLI {
             return result.ok ? 0 : 1
         case "check":
             try args.expectPositionals(atMost: 0, command: name)
-            let request = CheckRequest(
+            var request = CheckRequest(
                 from: try time(args, "from"), to: try time(args, "to"),
                 changed: args.has("changed") ? true : nil, quick: args.has("quick") ? true : nil, cuts: args.has("cuts") ? true : nil,
                 listen: args.has("listen") ? true : nil, width: try args.integer("width"), privacy: args.has("privacy") ? true : nil,
                 format: args.options["format"]
             )
-            let result = try await client().call(request)
+            guard request.privacy == true else {
+                let result = try await client().call(request)
+                _ = show(result, json: json)
+                return result.ok ? 0 : 1
+            }
+            // A whole film's privacy check runs for a long time in one
+            // request: say how far it's got as it goes, and if it's cut off.
+            let follower = CheckFollower()
+            request.progressID = follower.id
+            let result: CheckResult
+            do {
+                result = try await client().call(request, onEvent: { event in
+                    guard !json else { _ = follower.lines(for: event); return }
+                    for line in follower.lines(for: event) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
+                })
+            } catch {
+                throw follower.explain(error)
+            }
             _ = show(result, json: json)
             return result.ok ? 0 : 1
         case "sync":
@@ -766,6 +783,10 @@ struct CLI {
                 case .export:
                     if let job = event.export {
                         line += "export \((job.output as NSString).lastPathComponent) \(job.state.rawValue) \(Int(job.progress * 100))%"
+                    }
+                case .check:
+                    if let check = event.check {
+                        line += "privacy check \(check.state.rawValue) \(Int(check.fraction * 100))%  (\(event.author ?? "?"))"
                     }
                 default:
                     line += "r\(event.revision ?? 0)  \(event.kind.rawValue)  \(event.label ?? "")  (\(event.author ?? "?"))"

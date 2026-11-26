@@ -129,16 +129,20 @@ public final class TandemHTTPClient: @unchecked Sendable {
     }
 
     /// Renders, archives and waits can take a while; everything else should
-    /// be quick.
+    /// be quick. A check renders too: `check --privacy` reads every frame of
+    /// the film from original media, and on the Sammy cam video (16:40 of
+    /// 4K) that ran past the 30 minutes checks used to get, so the CLI gave
+    /// up while the app was still reading (26 Nov 2026). It reports how far
+    /// it's got as `check` events instead.
     static func timeout<C: ServiceCall>(for operation: ServiceOperation, call: C) -> TimeInterval {
         switch operation {
-        case .export, .clip, .archive: return 24 * 3600
+        case .export, .clip, .archive, .check: return 24 * 3600
         case .watch: return ((call as? WatchRequest)?.timeout ?? 30) + 30
         case .wait: return ((call as? WaitRequest)?.timeout ?? WaitRequest.defaultTimeout) + 30
         case .transcribe:
             guard let transcribe = call as? TranscribeRequest, transcribe.wait == true else { return 600 }
             return (transcribe.timeout ?? WaitRequest.defaultTimeout) + 30
-        case .media, .relink, .check: return 1800
+        case .media, .relink: return 1800
         default: return 600
         }
     }

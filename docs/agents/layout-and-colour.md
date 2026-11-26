@@ -235,6 +235,11 @@ private. Run it on the whole video before every export:
 tandem check --privacy
 ```
 
+It reads every frame, so a long video takes a while: over half an hour for
+17 minutes of 4K. Let it run as one check. It has no time limit, prints
+how far it has read every 10% (on stderr), and if the app stops answering
+part way it says how far it got.
+
 Recognised private-looking text stays a finding even where a title contains
 the same words. A title's transparent padding cannot prove where OCR's glyphs
 came from. Public contact details you authored may therefore need review too.

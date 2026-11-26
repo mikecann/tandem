@@ -11,6 +11,8 @@ public struct ServiceEvent: Codable, Equatable, Sendable {
         case jobs
         /// An export or review clip moved along (`export` holds it).
         case export
+        /// A privacy check read more of the video (`check` holds how far).
+        case check
     }
 
     /// Increases by one per event, per server process. SSE clients resume
@@ -23,6 +25,7 @@ public struct ServiceEvent: Codable, Equatable, Sendable {
     public var author: String?
     public var jobs: [JobStatus]?
     public var export: ExportJob?
+    public var check: CheckProgress?
 
     public init(
         seq: Int,
@@ -32,7 +35,8 @@ public struct ServiceEvent: Codable, Equatable, Sendable {
         label: String? = nil,
         author: String? = nil,
         jobs: [JobStatus]? = nil,
-        export: ExportJob? = nil
+        export: ExportJob? = nil,
+        check: CheckProgress? = nil
     ) {
         self.seq = seq
         self.kind = kind
@@ -42,13 +46,14 @@ public struct ServiceEvent: Codable, Equatable, Sendable {
         self.author = author
         self.jobs = jobs
         self.export = export
+        self.check = check
     }
 
     /// True for events that change the project.
     public var isChange: Bool {
         switch kind {
         case .edit, .undo, .redo, .reload: return true
-        case .jobs, .export: return false
+        case .jobs, .export, .check: return false
         }
     }
 }
@@ -72,6 +77,40 @@ public struct ExportJob: Codable, Equatable, Sendable {
         self.state = state
         self.message = message
     }
+}
+
+/// How far a running `check --privacy` has read. It's one long request
+/// (over half an hour for 17 minutes of 4K), so the CLI follows these to
+/// show it's still going, and to say how far it got if it's cut off.
+public struct CheckProgress: Codable, Equatable, Sendable {
+    public enum State: String, Codable, Sendable { case running, done, failed }
+
+    /// The request's `progressID`, or one the check made up.
+    public var id: String
+    /// Output frames read so far, of `frames`.
+    public var read: Int
+    public var frames: Int
+    /// Every frame before this has been read; nil once all have.
+    public var readTo: Time?
+    /// The start and end of what it's reading.
+    public var start: Time
+    public var end: Time
+    /// The alternate format it's reading, if not the main layout.
+    public var format: String?
+    public var state: State
+
+    public init(id: String, read: Int, frames: Int, readTo: Time?, start: Time, end: Time, format: String? = nil, state: State = .running) {
+        self.id = id
+        self.read = read
+        self.frames = frames
+        self.readTo = readTo
+        self.start = start
+        self.end = end
+        self.format = format
+        self.state = state
+    }
+
+    public var fraction: Double { frames > 0 ? min(1, Double(read) / Double(frames)) : 1 }
 }
 
 /// Fans service events out to watchers and keeps the recent ones so a
