@@ -887,6 +887,9 @@ struct CLI {
     /// extension that isn't a number.
     static func isSyncFile(_ text: String) -> Bool {
         if (try? syncDelay(text)) != nil { return false }
+        // A number too big to be a delay is still a number, not a file.
+        let number = text.lowercased().replacingOccurrences(of: "ms", with: "").replacingOccurrences(of: "s", with: "")
+        if Double(number) != nil { return false }
         return text.hasPrefix("med_") || text.contains("/") || text.contains(".")
     }
 

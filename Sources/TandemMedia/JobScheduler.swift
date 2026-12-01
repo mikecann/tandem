@@ -534,6 +534,9 @@ final class JobContext: @unchecked Sendable {
             await scheduler.pause(id: id)
             try checkCancellation()
             try await stepBack()
+            // Cancelled while it waited to take things back: what it took
+            // back is given up by whoever owns it as the throw unwinds.
+            try checkCancellation()
             if holding { await acquireEncoder() }
         }
     }

@@ -151,10 +151,7 @@ final class ProjectWindowController: NSWindowController, NSWindowDelegate, NSMen
         NSWorkspace.shared.activateFileViewerSelecting([model.fileURL])
     }
 
-    /// True while the archive sheet is up (or archiving): quitting would
-    /// cut it off.
-    /// An archive is copying, not just its sheet open on the dry run (an
-    /// open sheet kept restart.sh from quitting Tandem).
+    /// True while an archive is copying, which quitting would cut off.
     var isArchiving: Bool { archiveSheet?.model.isRunning == true }
 
     /// Opens the archive sheet (see `ArchiveSheet.swift`).

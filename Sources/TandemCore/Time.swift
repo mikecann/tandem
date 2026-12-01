@@ -58,7 +58,7 @@ public struct Time: Hashable, Comparable, Sendable {
     // overflowing here would crash the app applying it.
     public static func + (lhs: Time, rhs: Time) -> Time { saturated(lhs.flicks.addingReportingOverflow(rhs.flicks), towards: rhs.flicks) }
     public static func - (lhs: Time, rhs: Time) -> Time { saturated(lhs.flicks.subtractingReportingOverflow(rhs.flicks), towards: rhs.flicks == .min ? 1 : -rhs.flicks) }
-    public static prefix func - (value: Time) -> Time { value.flicks == .min ? largest : Time(flicks: -value.flicks) }
+    public static prefix func - (value: Time) -> Time { value.flicks == .min ? largest : Time(flicks: min(max(-value.flicks, -largest.flicks), largest.flicks)) }
     public static func += (lhs: inout Time, rhs: Time) { lhs = lhs + rhs }
     public static func -= (lhs: inout Time, rhs: Time) { lhs = lhs - rhs }
 

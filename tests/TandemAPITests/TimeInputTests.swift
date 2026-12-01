@@ -34,6 +34,13 @@ final class TimeInputTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode([Time].self, from: Data("[1700000000000]".utf8)), [Time.largest])
     }
 
+    func testEditCommandsDecodedOnTheirOwnRefuseFarOutTimes() throws {
+        XCTAssertThrowsError(try CommandJSON.decodeAll(.object(["blade": .object(["at": .number(1e8)])]))) { error in
+            XCTAssertEqual((error as? ServiceError)?.code, "badRequest", "\(error)")
+        }
+        XCTAssertEqual(try CommandJSON.decodeAll(.object(["blade": .object(["at": .number(12)])])).count, 1)
+    }
+
     func testTypedTimesTooBigAreNotTimes() {
         XCTAssertNil(TimeText.parse("99999999999999"))
         XCTAssertNil(TimeText.parse("99999999999:00"))

@@ -719,6 +719,7 @@ final class ExportPipeline: @unchecked Sendable {
         do {
             try throwIfCancelled()
             try snapshotData(range: range, loudness: loudness).write(to: stagedSnapshot)
+            try throwIfCancelled()
             guard rename(partial.path, output.path) == 0 else {
                 throw RenderError.export("couldn't put the export at \(output.lastPathComponent): \(String(cString: strerror(errno)))")
             }

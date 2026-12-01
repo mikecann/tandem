@@ -34,7 +34,8 @@ final class BarkPreemptionTests: TempFolderTestCase {
         scheduler.submit(JobScheduler.Job(id: "background", kind: .transcript, mediaID: "med_a", priority: .background, work: transcribe(long)))
         // Past its first piece, so it holds the model.
         let loading = Date().addingTimeInterval(300)
-        while (scheduler.status(id: "background")?.progress ?? 0) == 0, Date() < loading {
+        while (scheduler.status(id: "background")?.progress ?? 0) == 0, Date() < loading,
+              [.queued, .running].contains(scheduler.status(id: "background")?.state ?? .queued) {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertEqual(scheduler.status(id: "background")?.state, .running, "the background transcript didn't get going")
