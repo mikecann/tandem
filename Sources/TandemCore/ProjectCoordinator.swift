@@ -196,11 +196,13 @@ public final class ProjectCoordinator: @unchecked Sendable {
     /// disk while the app was closed. Clears undo history. `label` and
     /// `author` say what it was for the edit history, when it's really an
     /// undo or redo of a headless edit.
+    /// Returns the revision it made, or nil when the project wasn't at
+    /// `revision` and was left alone.
     @discardableResult
-    public func reload(_ project: Project, label: String = "Reload", author: String = EditAuthor.system, at revision: Int? = nil) -> Bool {
+    public func reload(_ project: Project, label: String = "Reload", author: String = EditAuthor.system, at revision: Int? = nil) -> Int? {
         queue.sync {
             // Only over the project it was worked out from, when it says.
-            guard revision.map({ $0 == _revision }) ?? true else { return false }
+            guard revision.map({ $0 == _revision }) ?? true else { return nil }
             let replaced = _project
             _project = project
             _revision += 1
@@ -210,7 +212,7 @@ public final class ProjectCoordinator: @unchecked Sendable {
             // new project, so a replay after a crash has to start from it.
             journal?.appendSnapshot(project: project, revision: _revision, reason: "reload")
             notify(ChangeEvent(kind: .reload, revision: _revision, label: label, author: author, before: replaced, after: project))
-            return true
+            return _revision
         }
     }
 

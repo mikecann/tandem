@@ -292,6 +292,9 @@ extension MediaRefreshTests {
         inPlace.media[0].fingerprint = "processed"
         inPlace.media[0].duration = t(59)
         XCTAssertEqual(ProjectSession.refreshCommands([probed], scannedFrom: project, into: inPlace, folder: projectFolder).commands, [])
+        // Nor does a scan that followed the old file to a new name take
+        // the media back to it.
+        XCTAssertEqual(ProjectSession.refreshCommands([followed], scannedFrom: project, into: inPlace, folder: projectFolder).commands, [])
         // An edit to something the scan doesn't touch (a role) doesn't stop it.
         var roled = project
         roled.media[0].role = .broll

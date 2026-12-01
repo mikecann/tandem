@@ -890,6 +890,10 @@ public final class TandemService: @unchecked Sendable {
                 }
             } catch let error as ServiceError where !done.isEmpty && (error.code == "nothingToUndo" || error.code == "nothingToRedo") {
                 break
+            } catch let error as ServiceError where !done.isEmpty && error.code == "staleRevision" {
+                // An edit landed between two steps: what's done is done.
+                stopped = "Stopped because the project changed in between."
+                break
             }
         }
         guard var result = done.last else {
@@ -953,13 +957,12 @@ public final class TandemService: @unchecked Sendable {
         stateLock.lock()
         pendingRestore = (kind, entry.label, entry.author)
         stateLock.unlock()
-        guard coordinator.reload(entry.project, label: "\(kind == .undo ? "Undo" : "Redo") \(entry.label)", author: entry.author, at: revision) else {
+        guard let newRevision = coordinator.reload(entry.project, label: "\(kind == .undo ? "Undo" : "Redo") \(entry.label)", author: entry.author, at: revision) else {
             stateLock.lock()
             pendingRestore = nil
             stateLock.unlock()
             throw ServiceError.wrap(EditError.staleRevision(expected: revision, actual: coordinator.revision))
         }
-        let newRevision = coordinator.revision
         if kind == .undo {
             history.didUndo(at: revision, replaced: current, newRevision: newRevision)
         } else {
@@ -996,9 +999,11 @@ public final class TandemService: @unchecked Sendable {
         for font in ProjectFonts.missing(in: project) {
             issues.append(ValidationIssue(.warning, font.warning, objectID: font.clipIDs.first))
         }
-        // A grade whose LUT is gone renders ungraded rather than failing.
+        // A grade whose LUT is gone renders ungraded, and a still that's
+        // there but isn't a picture is left out, rather than failing.
         // (Missing stills are missing media, above.)
-        for problem in UnreadableInputs.problems(in: project, folder: folder) where problem.kind == .lut {
+        for problem in UnreadableInputs.problems(in: project, folder: folder)
+        where problem.kind == .lut || FileManager.default.fileExists(atPath: folder.url(forPath: problem.path).path) {
             issues.append(ValidationIssue(.warning, problem.message, objectID: problem.objectID))
         }
         return ValidateResult(revision: revision, ok: !issues.contains { $0.severity == .error }, issues: issues)

@@ -17,6 +17,8 @@ public enum UnreadableInputs {
         public var message: String
         /// The clip or media it's about.
         public var objectID: String
+        /// The LUT or still, as the project names it.
+        public var path: String
     }
 
     /// One line per LUT or still the timeline draws that can't be read.
@@ -36,19 +38,19 @@ public enum UnreadableInputs {
         var stills: [String: Bool] = [:]
         for clip in clips {
             for path in unreadableLUTs(clip.video?.effects ?? [], folder: folder) {
-                found.append(Problem(kind: .lut, message: "Couldn't read the LUT \(path) on clip \(clip.id), so it plays ungraded.", objectID: clip.id))
+                found.append(Problem(kind: .lut, message: "Couldn't read the LUT \(path) on clip \(clip.id), so it plays ungraded.", objectID: clip.id, path: path))
             }
             guard let id = clip.mediaID, let item = media[id] else { continue }
             if looked.insert(id).inserted {
                 for path in unreadableLUTs(item.look, folder: folder) {
-                    found.append(Problem(kind: .lut, message: "Couldn't read the LUT \(path) in the look of \(item.path), so its clips play ungraded.", objectID: item.id))
+                    found.append(Problem(kind: .lut, message: "Couldn't read the LUT \(path) in the look of \(item.path), so its clips play ungraded.", objectID: item.id, path: path))
                 }
             }
             guard item.kind == .image else { continue }
             let readable = stills[id] ?? canRead(image: folder.url(for: item))
             stills[id] = readable
             if !readable {
-                found.append(Problem(kind: .still, message: "Couldn't open \(item.path) for clip \(clip.id), so it's left out.", objectID: clip.id))
+                found.append(Problem(kind: .still, message: "Couldn't open \(item.path) for clip \(clip.id), so it's left out.", objectID: clip.id, path: item.path))
             }
         }
         return found

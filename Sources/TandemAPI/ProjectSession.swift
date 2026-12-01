@@ -423,16 +423,19 @@ public final class ProjectSession: @unchecked Sendable {
                 // voice replaced, in place or not) keeps it: the scan's
                 // length and fingerprint are the old file's, and its
                 // analyses would follow them. The next scan looks again.
-                if let now = current.media(item.id), let old = project.media(item.id), now.path == old.path, old != item,
+                if let now = current.media(item.id), let old = project.media(item.id),
+                   now.path == old.path, now.fingerprint == old.fingerprint, old != item,
                    let before = try? JSONValue.from(old), let after = try? JSONValue.from(item), let present = try? JSONValue.from(now),
-                   var patch = JSONValue.mergePatch(from: before, to: after), Self.untouched(patch, since: before, in: present) {
+                   var patch = JSONValue.mergePatch(from: before, to: after) {
                     // A file the scan followed to a new name is the same
                     // file: a fingerprint key tells updateMedia so.
                     if case .object(var fields) = patch, fields["path"] != nil, fields["fingerprint"] == nil {
                         fields["fingerprint"] = item.fingerprint.map(JSONValue.string) ?? .null
                         patch = .object(fields)
                     }
-                    commands.append(.updateMedia(mediaID: item.id, patch: patch))
+                    if Self.untouched(patch, since: before, in: present) {
+                        commands.append(.updateMedia(mediaID: item.id, patch: patch))
+                    }
                 }
             } else if case let path = folder.path(for: folder.url(for: item)), !paths.contains(path), !replaced.contains(path) {
                 commands.append(.addMedia(item: item))

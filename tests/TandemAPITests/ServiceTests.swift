@@ -267,6 +267,29 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(Set(missing.compactMap(\.objectID)), ["med_camera", "med_screen", "med_broll"])
     }
 
+    /// A LUT that can't be read, and a still that's there but isn't a
+    /// picture (a failed download's error page), are reported; a still
+    /// that's simply gone is reported once, as missing media.
+    func testValidateReportsUnreadableLUTsAndStills() throws {
+        var project = APIFixture.project()
+        project.media.append(MediaItem(id: "med_logo", path: "graphics/logo.png", kind: .image, role: .image, width: 8, height: 8))
+        project.media.append(MediaItem(id: "med_gone", path: "graphics/gone.png", kind: .image, role: .image, width: 8, height: 8))
+        let graphics = try XCTUnwrap(project.videoTracks.firstIndex { $0.id == "trk_graphics" })
+        project.videoTracks[graphics].clips = [
+            Clip(id: "clip_logo", content: .media(mediaID: "med_logo"), start: t(1), duration: t(2),
+                 video: VideoProperties(effects: [Effect(type: "lut", params: ["path": .string("assets/lut/gone.cube")])])),
+            Clip(id: "clip_gone", content: .media(mediaID: "med_gone"), start: t(4), duration: t(2))
+        ]
+        let h = try ServiceHarness(project: project)
+        defer { h.close() }
+        try FileManager.default.createDirectory(at: h.folder.file("graphics"), withIntermediateDirectories: true)
+        try Data("<html>404</html>".utf8).write(to: h.folder.file("graphics/logo.png"))
+        let issues = h.service.validate().issues
+        XCTAssertTrue(issues.contains { $0.message.contains("assets/lut/gone.cube") && $0.objectID == "clip_logo" }, "\(issues)")
+        XCTAssertTrue(issues.contains { $0.message.contains("graphics/logo.png") && $0.objectID == "clip_logo" }, "\(issues)")
+        XCTAssertEqual(issues.filter { $0.message.contains("graphics/gone.png") }.count, 1, "\(issues)")
+    }
+
     func testMediaListsUsageAndAnalysis() async throws {
         let h = try ServiceHarness()
         defer { h.close() }
