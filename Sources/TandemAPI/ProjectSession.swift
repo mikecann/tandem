@@ -158,6 +158,12 @@ public final class ProjectSession: @unchecked Sendable {
             var message = "\(url.lastPathComponent) couldn't be read: \(reason)\(reason.hasSuffix(".") ? "" : ".")"
             if let newest = ProjectFile.backups(of: url).last {
                 message += " The previous saves are in .tandem/backups/ next to it; the newest is \"\(newest.lastPathComponent)\". Copy one over \(url.lastPathComponent) to go back to it."
+                // Its edits follow on from the broken file, so opening the
+                // backup would replay them onto an older timeline.
+                let journal = ProjectFile.journalURL(for: url)
+                if let size = (try? FileManager.default.attributesOfItem(atPath: journal.path))?[.size] as? Int, size > 0 {
+                    message += " Rename .tandem/\(journal.lastPathComponent) first, or Tandem replays the edits it holds (made after the broken save) onto the backup, where they'd land in the wrong places."
+                }
             }
             throw ServiceError(.invalid, message)
         }
@@ -410,8 +416,11 @@ public final class ProjectSession: @unchecked Sendable {
             if known.contains(item.id) {
                 // Only what the scan changed, so an edit made while it ran
                 // (a new look, a role) stays, and never the ID, which
-                // updateMedia refuses. Media removed meanwhile stays removed.
-                if current.media(item.id) != nil, let old = project.media(item.id), old != item,
+                // updateMedia refuses. Media removed meanwhile stays removed,
+                // and media pointed at another file meanwhile (a relink, a
+                // replaced voice) keeps it: the scan's length and fingerprint
+                // are the old file's, and its analyses would follow them.
+                if let now = current.media(item.id), let old = project.media(item.id), now.path == old.path, old != item,
                    let before = try? JSONValue.from(old), let after = try? JSONValue.from(item),
                    var patch = JSONValue.mergePatch(from: before, to: after) {
                     // A file the scan followed to a new name is the same
