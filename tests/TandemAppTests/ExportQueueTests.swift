@@ -5,8 +5,7 @@ import TandemCore
 import TandemMedia
 import TandemRender
 
-/// The Export dialog's queue. It runs the hardware encoder, so run it on
-/// tinker-desk, not Mike's Mac.
+/// The Export dialog's queue. It encodes for real, like ExportTests.
 @MainActor
 final class ExportQueueTests: XCTestCase {
     /// A B-roll file that's gone by the time Mike exports (a drive

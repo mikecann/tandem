@@ -298,7 +298,10 @@ extension MediaRefreshTests {
         // An edit to something the scan doesn't touch (a role) doesn't stop it.
         var roled = project
         roled.media[0].role = .broll
-        XCTAssertEqual(ProjectSession.refreshCommands([probed], scannedFrom: project, into: roled, folder: projectFolder).commands.count, 1)
+        let commands = ProjectSession.refreshCommands([probed], scannedFrom: project, into: roled, folder: projectFolder).commands
+        XCTAssertEqual(commands.count, 1)
+        guard case .updateMedia(_, .object(let fields))? = commands.first else { return XCTFail("\(commands)") }
+        XCTAssertNil(fields["role"], "the role set meanwhile stays")
     }
 }
 

@@ -167,8 +167,8 @@ enum RenderPlanner {
             // onto that frame and the outgoing one, whose end only grows,
             // still covers it, so both drew there. Under a picture that
             // doesn't fill the frame (a cutout, a PiP, a title, a clip
-            // turned down) that's one frame of the footage cut out, under
-            // the new shot. A clip that cuts straight to the next one ends
+            // turned down) the outgoing shot flashed round the new one for
+            // that frame. A clip that cuts straight to the next one ends
             // where that one starts, when that one draws a picture there
             // (one the loop below leaves out would leave the frame empty).
             var cutTo: [String: Time] = [:]

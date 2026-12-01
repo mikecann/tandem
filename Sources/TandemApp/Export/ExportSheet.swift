@@ -413,7 +413,7 @@ struct ExportJobList: View {
                         .font(.ui(11.5))
                         .foregroundStyle(Self.colour(job).color)
                         .lineLimit(1)
-                        .help(job.warnings.joined(separator: "\n"))
+                        .tip(ifAny: job.warnings.isEmpty ? nil : job.warnings.joined(separator: "\n"))
                     if case .done = job.state {
                         OutlineButton(title: "Show") { NSWorkspace.shared.activateFileViewerSelecting([job.output]) }
                     } else if !job.isFinished {
