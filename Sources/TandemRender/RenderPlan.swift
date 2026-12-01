@@ -163,6 +163,31 @@ enum RenderPlanner {
                 return ref
             }
             let (heads, tails) = extensions(track, trackWindows)
+            // At a cut a hair after a frame, the incoming clip moves back
+            // onto that frame and the outgoing one, whose end only grows,
+            // still covers it, so both drew there. Under a picture that
+            // doesn't fill the frame (a cutout, a PiP, a title, a clip
+            // turned down) the outgoing shot flashed round the new one for
+            // that frame. A clip that cuts straight to the next one ends
+            // where that one starts, when that one draws a picture there
+            // (one the loop below leaves out would leave the frame empty).
+            var cutTo: [String: Time] = [:]
+            let drawn = track.clips
+                .filter { clip in
+                    guard clip.enabled, !clip.isHidden(inFormat: format), !track.isSwitchedOffRedaction(clip) else { return false }
+                    switch clip.content {
+                    case .graphic(let graphic): return BuiltInGraphics.renders(graphic.template)
+                    case .media(let mediaID):
+                        guard let item = mediaByID[mediaID], item.kind == .image || item.hasVideo else { return false }
+                        return item.kind != .video || item.undecodableCodecName == nil || assets?.convertedURL(for: item) != nil
+                    case .text, .solid, .adjustment: return true
+                    }
+                }
+                .sorted { $0.start < $1.start }
+            for (a, b) in zip(drawn, drawn.dropFirst())
+            where abs((a.end - b.start).flicks) <= Time.overlapTolerance.flicks && tails[a.id] == nil && heads[b.id] == nil {
+                cutTo[a.id] = onFrames(b.range, rate: project.settings.frameRate).start
+            }
 
             for clip in track.clips where clip.enabled && !clip.isHidden(inFormat: format) {
                 // A privacy copy with its blur turned off or removed hides
@@ -195,10 +220,13 @@ enum RenderPlanner {
                 // assembler holds the edge frame, as Premiere and Filmora do,
                 // so the clip is there for the whole transition.
                 let isMovingVideo = item.map { $0.kind == .video } ?? false
-                let visible = onFrames(
+                var visible = onFrames(
                     TimeRange(start: clip.start - (heads[clip.id] ?? .zero), end: clip.end + (tails[clip.id] ?? .zero)),
                     rate: project.settings.frameRate
                 )
+                if let next = cutTo[clip.id], next > visible.start, next < visible.end {
+                    visible = TimeRange(start: visible.start, end: next)
+                }
                 // What it plays before its start, after moving onto frames.
                 let head = clip.start - visible.start
                 planned[trackIndex].append(PlannedClip(clip: clip, trackIndex: trackIndex, visible: visible))

@@ -100,6 +100,40 @@ final class ServiceTests: XCTestCase {
         assertServiceError(.badRequest) { _ = try h.service.undo(expectedRevision: nil, count: 0) }
     }
 
+    /// An agent backing out several of its edits stops at one Mike made in
+    /// between, rather than undoing his with them (recorded as his own
+    /// undo). Tandem's media scans don't stop it.
+    func testUndoSeveralStepsStopsAtSomeoneElsesEdit() throws {
+        let h = try ServiceHarness()
+        defer { h.close() }
+        try h.apply(.blade(at: t(10)), label: "Cut")
+        try h.service.coordinator.apply(EditBatch(label: "Mike's marker", author: EditAuthor.person, commands: [
+            .addMarker(marker: Marker(id: "mk_mike", time: t(5), name: "Mike"))
+        ]))
+        try mediaScan(h, "med_new1")
+        try h.apply(.blade(at: t(20)), label: "Second cut")
+        let undone = try h.service.undo(expectedRevision: 5, count: 3)
+        XCTAssertEqual(undone.labels, ["Second cut", EditBatch.mediaScanLabel])
+        XCTAssertEqual(undone.count, 2)
+        XCTAssertTrue(h.service.coordinator.project.markers.contains { $0.id == "mk_mike" }, "Mike's edit stays")
+        XCTAssertEqual(h.service.coordinator.undoLabel, "Mike's marker")
+        XCTAssertTrue(undone.readableText.contains("Stopped at an edit by user"), undone.readableText)
+
+        // Asked for one step, it's whatever is on top, as before.
+        let single = try h.service.undo(expectedRevision: nil)
+        XCTAssertEqual(single.label, "Mike's marker")
+        XCTAssertNil(single.stopped)
+
+        // A media scan on top doesn't lead it into an edit of Mike's under it.
+        try h.service.coordinator.apply(EditBatch(label: "Mike's second marker", author: EditAuthor.person, commands: [
+            .addMarker(marker: Marker(id: "mk_mike2", time: t(6), name: "Mike again"))
+        ]))
+        try mediaScan(h, "med_new2")
+        let scanFirst = try h.service.undo(expectedRevision: nil, count: 2)
+        XCTAssertEqual(scanFirst.labels, [EditBatch.mediaScanLabel])
+        XCTAssertTrue(h.service.coordinator.project.markers.contains { $0.id == "mk_mike2" }, "Mike's edit stays")
+    }
+
     func testHeadlessUndoSeveralSteps() throws {
         let folder = TempFolder()
         let url = try APIFixture.write(to: folder.url)
@@ -231,6 +265,29 @@ final class ServiceTests: XCTestCase {
         XCTAssertFalse(result.ok)
         let missing = result.issues.filter { $0.message.contains("is missing") }
         XCTAssertEqual(Set(missing.compactMap(\.objectID)), ["med_camera", "med_screen", "med_broll"])
+    }
+
+    /// A LUT that can't be read, and a still that's there but isn't a
+    /// picture (a failed download's error page), are reported; a still
+    /// that's simply gone is reported once, as missing media.
+    func testValidateReportsUnreadableLUTsAndStills() throws {
+        var project = APIFixture.project()
+        project.media.append(MediaItem(id: "med_logo", path: "graphics/logo.png", kind: .image, role: .image, width: 8, height: 8))
+        project.media.append(MediaItem(id: "med_gone", path: "graphics/gone.png", kind: .image, role: .image, width: 8, height: 8))
+        let graphics = try XCTUnwrap(project.videoTracks.firstIndex { $0.id == "trk_graphics" })
+        project.videoTracks[graphics].clips = [
+            Clip(id: "clip_logo", content: .media(mediaID: "med_logo"), start: t(1), duration: t(2),
+                 video: VideoProperties(effects: [Effect(type: "lut", params: ["path": .string("assets/lut/gone.cube")])])),
+            Clip(id: "clip_gone", content: .media(mediaID: "med_gone"), start: t(4), duration: t(2))
+        ]
+        let h = try ServiceHarness(project: project)
+        defer { h.close() }
+        try FileManager.default.createDirectory(at: h.folder.file("graphics"), withIntermediateDirectories: true)
+        try Data("<html>404</html>".utf8).write(to: h.folder.file("graphics/logo.png"))
+        let issues = h.service.validate().issues
+        XCTAssertTrue(issues.contains { $0.message.contains("assets/lut/gone.cube") && $0.objectID == "clip_logo" }, "\(issues)")
+        XCTAssertTrue(issues.contains { $0.message.contains("graphics/logo.png") && $0.objectID == "clip_logo" }, "\(issues)")
+        XCTAssertEqual(issues.filter { $0.message.contains("graphics/gone.png") }.count, 1, "\(issues)")
     }
 
     func testMediaListsUsageAndAnalysis() async throws {

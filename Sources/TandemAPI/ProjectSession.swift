@@ -129,7 +129,20 @@ public final class ProjectSession: @unchecked Sendable {
             // An agent's edits a crash left in the journal still want review.
             session.review.catchUp(replays)
             session.startAutosave()
-            if recovered { try session.save() }
+            if recovered {
+                // In the app, a file that can't be written yet (a full disk,
+                // a folder gone read-only) still opens with what it
+                // recovered: the edits stay in the journal, the window says
+                // it couldn't save, autosave keeps trying, and closing asks
+                // first. Refusing locked Mike out of his project until it
+                // could save. A command still refuses: it would report its
+                // edit applied while nothing could keep it.
+                do {
+                    try session.save()
+                } catch where owner == .app {
+                    session.scheduleAutosave(after: session.autosaveRetryDelay)
+                }
+            }
             return session
         } catch {
             lock.release()
@@ -147,6 +160,12 @@ public final class ProjectSession: @unchecked Sendable {
             var message = "\(url.lastPathComponent) couldn't be read: \(reason)\(reason.hasSuffix(".") ? "" : ".")"
             if let newest = ProjectFile.backups(of: url).last {
                 message += " The previous saves are in .tandem/backups/ next to it; the newest is \"\(newest.lastPathComponent)\". Copy one over \(url.lastPathComponent) to go back to it."
+                // Its edits follow on from the broken file, so opening the
+                // backup would replay them onto an older timeline.
+                let journal = ProjectFile.journalURL(for: url)
+                if let size = (try? FileManager.default.attributesOfItem(atPath: journal.path))?[.size] as? Int, size > 0 {
+                    message += " Rename .tandem/\(journal.lastPathComponent) first, or Tandem replays the edits it holds (made after the broken save) onto the backup, where they'd land in the wrong places."
+                }
             }
             throw ServiceError(.invalid, message)
         }
@@ -399,9 +418,14 @@ public final class ProjectSession: @unchecked Sendable {
             if known.contains(item.id) {
                 // Only what the scan changed, so an edit made while it ran
                 // (a new look, a role) stays, and never the ID, which
-                // updateMedia refuses. Media removed meanwhile stays removed.
-                if current.media(item.id) != nil, let old = project.media(item.id), old != item,
-                   let before = try? JSONValue.from(old), let after = try? JSONValue.from(item),
+                // updateMedia refuses. Media removed meanwhile stays removed,
+                // and media pointed at another file meanwhile (a relink, a
+                // voice replaced, in place or not) keeps it: the scan's
+                // length and fingerprint are the old file's, and its
+                // analyses would follow them. The next scan looks again.
+                if let now = current.media(item.id), let old = project.media(item.id),
+                   now.path == old.path, now.fingerprint == old.fingerprint, old != item,
+                   let before = try? JSONValue.from(old), let after = try? JSONValue.from(item), let present = try? JSONValue.from(now),
                    var patch = JSONValue.mergePatch(from: before, to: after) {
                     // A file the scan followed to a new name is the same
                     // file: a fingerprint key tells updateMedia so.
@@ -409,7 +433,9 @@ public final class ProjectSession: @unchecked Sendable {
                         fields["fingerprint"] = item.fingerprint.map(JSONValue.string) ?? .null
                         patch = .object(fields)
                     }
-                    commands.append(.updateMedia(mediaID: item.id, patch: patch))
+                    if Self.untouched(patch, since: before, in: present) {
+                        commands.append(.updateMedia(mediaID: item.id, patch: patch))
+                    }
                 }
             } else if case let path = folder.path(for: folder.url(for: item)), !paths.contains(path), !replaced.contains(path) {
                 commands.append(.addMedia(item: item))
@@ -428,6 +454,13 @@ public final class ProjectSession: @unchecked Sendable {
             commands.append(.removeMedia(mediaID: item.id))
         }
         return (commands, added)
+    }
+
+    /// True when every field `patch` sets still has the value it had in
+    /// `before`, so nothing else changed them while the patch was worked out.
+    static func untouched(_ patch: JSONValue, since before: JSONValue, in present: JSONValue) -> Bool {
+        guard case .object(let fields) = patch, case .object(let was) = before, case .object(let now) = present else { return false }
+        return fields.keys.allSatisfy { was[$0] == now[$0] }
     }
 
     /// Records the API endpoint in the lock so the CLI can find the app.

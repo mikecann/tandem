@@ -55,8 +55,17 @@ final class ProjectSessionTests: XCTestCase {
             let newest = ProjectFile.backups(of: url).last?.lastPathComponent
             XCTAssertNotNil(newest)
             XCTAssertTrue(message.contains(newest ?? "?"), message)
+            XCTAssertFalse(message.contains("journal"), "no journal, nothing to say about it: \(message)")
         }
         XCTAssertNil(ProjectSession.liveLock(for: url), "a failed open lets go of the lock")
+
+        // Edits a crash left in the journal follow on from the broken file:
+        // copied over it, a backup would have them replayed onto it.
+        ProjectJournal.forProject(at: url).append(batch: EditBatch(label: "Marker", commands: [.addMarker(marker: Marker(id: "mk_late", time: t(1), name: "Late"))]), revision: 3, seed: 1)
+        XCTAssertThrowsError(try ProjectSession.open(url, owner: .app)) { error in
+            let message = "\(error)"
+            XCTAssertTrue(message.contains("Rename .tandem/Video.journal.jsonl first"), message)
+        }
     }
 
     func testANewProjectDoesntInheritWhatAnOldOneLeftBehind() throws {
@@ -249,6 +258,50 @@ extension MediaRefreshTests {
         // The whole folder went (an unplugged drive): nothing is dropped.
         let away = ProjectFolder(root: folder.url.appendingPathComponent("unplugged"))
         XCTAssertEqual(ProjectSession.refreshCommands([], scannedFrom: project, into: project, folder: away, missing: [gone]).commands, [])
+    }
+
+    /// A scan that followed a file, or probed it again, says what that file
+    /// is. Media pointed at another file while it ran (a relink, a voice
+    /// replaced with a processed copy) keeps the new file: the old file's
+    /// length and fingerprint would bring back its analyses, loudness and
+    /// all.
+    func testAScanDoesntOverwriteMediaRepointedWhileItRan() {
+        let folder = TempFolder()
+        let voice = MediaItem(id: "med_voice", path: "source/voice.wav", kind: .audio, role: .other, duration: t(60), hasAudio: true, fingerprint: "old")
+        var project = Project.standard(name: "V")
+        project.media = [voice]
+        let projectFolder = ProjectFolder(root: folder.url)
+        var followed = voice
+        followed.path = "source/voice-take1.wav"
+        var probed = voice
+        probed.duration = t(61)
+        probed.fingerprint = "rewritten"
+        // Nothing changed meanwhile: the scan's findings land.
+        XCTAssertEqual(ProjectSession.refreshCommands([followed], scannedFrom: project, into: project, folder: projectFolder).commands.count, 1)
+        XCTAssertEqual(ProjectSession.refreshCommands([probed], scannedFrom: project, into: project, folder: projectFolder).commands.count, 1)
+
+        var replaced = project
+        replaced.media[0].path = "source/voice-clean.wav"
+        replaced.media[0].fingerprint = "clean"
+        XCTAssertEqual(ProjectSession.refreshCommands([followed], scannedFrom: project, into: replaced, folder: projectFolder).commands, [])
+        XCTAssertEqual(ProjectSession.refreshCommands([probed], scannedFrom: project, into: replaced, folder: projectFolder).commands, [])
+
+        // Replaced in place (`tandem media replace` onto the same name): the
+        // new file's fingerprint stays too.
+        var inPlace = project
+        inPlace.media[0].fingerprint = "processed"
+        inPlace.media[0].duration = t(59)
+        XCTAssertEqual(ProjectSession.refreshCommands([probed], scannedFrom: project, into: inPlace, folder: projectFolder).commands, [])
+        // Nor does a scan that followed the old file to a new name take
+        // the media back to it.
+        XCTAssertEqual(ProjectSession.refreshCommands([followed], scannedFrom: project, into: inPlace, folder: projectFolder).commands, [])
+        // An edit to something the scan doesn't touch (a role) doesn't stop it.
+        var roled = project
+        roled.media[0].role = .broll
+        let commands = ProjectSession.refreshCommands([probed], scannedFrom: project, into: roled, folder: projectFolder).commands
+        XCTAssertEqual(commands.count, 1)
+        guard case .updateMedia(_, .object(let fields))? = commands.first else { return XCTFail("\(commands)") }
+        XCTAssertNil(fields["role"], "the role set meanwhile stays")
     }
 }
 

@@ -272,7 +272,14 @@ final class EditorModel {
             switch job.state {
             case .done(let result):
                 ExportSpeed.record(result)
-                self.show(.info, "Exported \(job.output.lastPathComponent).")
+                if let first = job.warnings.first {
+                    // Up long enough to be seen after a long export: the
+                    // dialog has closed, and the file has a hole in it.
+                    let more = job.warnings.count > 1 ? " (and \(job.warnings.count - 1) more)" : ""
+                    self.show(.warning, "Exported \(job.output.lastPathComponent), but: \(first)\(more)", seconds: 20)
+                } else {
+                    self.show(.info, "Exported \(job.output.lastPathComponent).")
+                }
             case .failed(let message):
                 self.show(.error, "Export failed: \(message)")
             default:
@@ -559,14 +566,14 @@ final class EditorModel {
 
     // MARK: - Status
 
-    func show(_ kind: StatusMessage.Kind, _ text: String) {
+    func show(_ kind: StatusMessage.Kind, _ text: String, seconds: TimeInterval? = nil) {
         status = StatusMessage(kind: kind, text: text)
         statusWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated { self?.status = nil }
         }
         statusWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (kind == .error ? 8 : 4), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (seconds ?? (kind == .error ? 8 : 4)), execute: work)
     }
 
     static func describe(_ error: Error) -> String {

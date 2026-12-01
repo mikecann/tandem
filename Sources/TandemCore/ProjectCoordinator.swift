@@ -116,6 +116,9 @@ public final class ProjectCoordinator: @unchecked Sendable {
 
     public var undoLabel: String? { queue.sync { undoStack.last?.label } }
     public var redoLabel: String? { queue.sync { redoStack.last?.label } }
+    /// Who made the step undo or redo would take back.
+    public var undoAuthor: String? { queue.sync { undoStack.last?.author } }
+    public var redoAuthor: String? { queue.sync { redoStack.last?.author } }
 
     @discardableResult
     public func apply(_ submitted: EditBatch) throws -> CommitResult {
@@ -155,11 +158,15 @@ public final class ProjectCoordinator: @unchecked Sendable {
         }
     }
 
-    /// Undoes the last batch. Returns nil if there is nothing to undo.
+    /// Undoes the last batch. Returns nil if there is nothing to undo, the
+    /// project isn't at `revision`, or `allowed` refuses whoever made it,
+    /// all checked with the undo, so an edit that lands in between isn't
+    /// undone in its place.
     @discardableResult
-    public func undo() -> CommitResult? {
+    public func undo(at revision: Int? = nil, onlyIf allowed: (String) -> Bool = { _ in true }) -> CommitResult? {
         queue.sync {
-            guard let entry = undoStack.popLast() else { return nil }
+            guard revision.map({ $0 == _revision }) ?? true,
+                  let author = undoStack.last?.author, allowed(author), let entry = undoStack.popLast() else { return nil }
             let replaced = _project
             _project = entry.before
             _revision += 1
@@ -171,9 +178,10 @@ public final class ProjectCoordinator: @unchecked Sendable {
     }
 
     @discardableResult
-    public func redo() -> CommitResult? {
+    public func redo(at revision: Int? = nil, onlyIf allowed: (String) -> Bool = { _ in true }) -> CommitResult? {
         queue.sync {
-            guard let entry = redoStack.popLast() else { return nil }
+            guard revision.map({ $0 == _revision }) ?? true,
+                  let author = redoStack.last?.author, allowed(author), let entry = redoStack.popLast() else { return nil }
             let replaced = _project
             _project = entry.after
             _revision += 1
@@ -188,8 +196,13 @@ public final class ProjectCoordinator: @unchecked Sendable {
     /// disk while the app was closed. Clears undo history. `label` and
     /// `author` say what it was for the edit history, when it's really an
     /// undo or redo of a headless edit.
-    public func reload(_ project: Project, label: String = "Reload", author: String = EditAuthor.system) {
+    /// Returns the revision it made, or nil when the project wasn't at
+    /// `revision` and was left alone.
+    @discardableResult
+    public func reload(_ project: Project, label: String = "Reload", author: String = EditAuthor.system, at revision: Int? = nil) -> Int? {
         queue.sync {
+            // Only over the project it was worked out from, when it says.
+            guard revision.map({ $0 == _revision }) ?? true else { return nil }
             let replaced = _project
             _project = project
             _revision += 1
@@ -199,6 +212,7 @@ public final class ProjectCoordinator: @unchecked Sendable {
             // new project, so a replay after a crash has to start from it.
             journal?.appendSnapshot(project: project, revision: _revision, reason: "reload")
             notify(ChangeEvent(kind: .reload, revision: _revision, label: label, author: author, before: replaced, after: project))
+            return _revision
         }
     }
 

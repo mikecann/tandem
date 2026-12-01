@@ -12,7 +12,7 @@ tandem tighten --filmora --kinds /tmp/kinds.json      # writes every pause, noth
 tandem tighten --filmora --kinds /tmp/kinds.json --apply
 tandem check --cuts                          # every join clean
 tandem clip 0:00 1:00 -o /tmp/review.mp4     # watch the result
-tandem undo                                  # if it's off
+tandem undo --expect <revision>              # if it's off: the revision --apply printed
 ```
 
 `--filmora` finds pauses by volume, the way Mike's old Filmora silence

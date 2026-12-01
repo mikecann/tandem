@@ -118,8 +118,11 @@ so `tandem` never runs a half-installed copy.
 check is strict, new media included, because the last batch would then be
 Tandem's media scan rather than your edit. Each undo makes a new revision,
 so to back out several edits use `tandem undo --count N` (MCP and HTTP
-`count`) rather than undoing twice; it stops early if the history runs out,
-and the result lists each step's `labels` and `authors`. With the app
+`count`) rather than undoing twice. The first step is whatever is on top
+(so pass `expectedRevision`); after it, it stops early if the history runs
+out or at an edit someone else made (Tandem's media scans don't stop it, and
+`stopped` says why), and the result lists each step's `labels` and
+`authors`. With the app
 closed, undo history for CLI and MCP edits is kept in
 `.tandem/<name>.undo.json`, so `tandem undo` works across commands. It's
 dropped as soon as the project is edited somewhere that doesn't keep it

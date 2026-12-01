@@ -322,6 +322,39 @@ final class RenderPlanTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(plan.instructions.first { $0.range.contains(frame) }).stack.flatMap(\.clipIDs).last, "clip_b")
     }
 
+    /// At a cut a hair after a frame (1.267 s, as Tandem prints frame 38
+    /// at 30 fps), the next clip has that frame to itself. The one before
+    /// drew under it too, which shows round a PiP or a cutout: one frame
+    /// of the footage that was cut out.
+    func testACutJustAfterAFrameDrawsOnlyTheNextClipThere() throws {
+        let frame = Time.frames(38, at: .fps30)
+        let a = mediaClip("clip_a", "med_cam", start: 0, duration: 1.267, source: 10)
+        var b = mediaClip("clip_b", "med_cam", start: 1.267, duration: 1, source: 30)
+        b.video = VideoProperties(transform: Transform(position: Point(x: 0.75, y: 0.75), scale: 0.5))
+        XCTAssertGreaterThan(b.start, frame)
+        var p = project(video: [Track(kind: .video, name: "Camera", clips: [a, b])])
+        p.settings.frameRate = .fps30
+        let plan = RenderPlanner.plan(p, format: nil, assets: nil)
+        let shown = try XCTUnwrap(plan.instructions.first { $0.range.contains(frame) })
+        XCTAssertEqual(shown.stack.flatMap(\.clipIDs), ["clip_b"], "only the next shot draws on its first frame")
+        let before = try XCTUnwrap(plan.instructions.first { $0.range.contains(frame - Time(flicks: 1)) })
+        XCTAssertEqual(before.stack.flatMap(\.clipIDs), ["clip_a"])
+        XCTAssertEqual(plan.videoSegments.first { $0.clipID == "clip_a" }?.timeline.end, frame)
+
+        // A next clip that draws nothing there (its file is missing) leaves
+        // the frame to the one before, as it was.
+        var orphan = p
+        orphan.videoTracks[0].clips[1] = mediaClip("clip_b", "med_gone", start: 1.267, duration: 1, source: 30)
+        let kept = RenderPlanner.plan(orphan, format: nil, assets: nil)
+        XCTAssertEqual(try XCTUnwrap(kept.instructions.first { $0.range.contains(frame) }).stack.flatMap(\.clipIDs), ["clip_a"])
+
+        // With a transition between them the two still overlap through it.
+        var joined = p
+        joined.videoTracks[0].transitions = [Transition(type: .dissolve, duration: t(0.5), fromClipID: "clip_a", toClipID: "clip_b")]
+        let dissolved = RenderPlanner.plan(joined, format: nil, assets: nil)
+        XCTAssertGreaterThan(try XCTUnwrap(dissolved.videoSegments.first { $0.clipID == "clip_a" }).timeline.end, b.start)
+    }
+
     /// Only edges within a millisecond of a frame move: one 0.4 of a frame
     /// in starts where it says.
     func testEdgesWellOffAFrameStayPut() {
