@@ -786,7 +786,7 @@ struct CLI {
     }
 
     private func author(_ args: Arguments) -> String {
-        args.options["author"] ?? environment["TANDEM_AUTHOR"] ?? "cli"
+        EditAuthor.given(args.options["author"]) ?? EditAuthor.given(environment["TANDEM_AUTHOR"]) ?? "cli"
     }
 
     /// A revision stays as it is; a path is made absolute from here.
@@ -867,7 +867,7 @@ struct CLI {
             throw ServiceError(.badRequest, "Expected a batch object, a list of commands or one command.")
         }
         if let label = args.options["label"] { request.label = label }
-        if let author = args.options["author"] { request.author = author }
+        if let author = EditAuthor.given(args.options["author"]) { request.author = author }
         if let expected = try args.integer("expect") { request.expectedRevision = expected }
         if let key = args.options["key"] { request.idempotencyKey = key }
         if args.has("dry-run") { request.dryRun = true }

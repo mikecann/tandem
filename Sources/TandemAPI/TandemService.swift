@@ -771,7 +771,7 @@ public final class TandemService: @unchecked Sendable {
         }
         let batch = EditBatch(
             label: request.label ?? CommandText.label(for: request.commands),
-            author: request.author ?? context.author,
+            author: EditAuthor.given(request.author) ?? context.author,
             commands: request.commands,
             expectedRevision: request.expectedRevision,
             idempotencyKey: request.idempotencyKey

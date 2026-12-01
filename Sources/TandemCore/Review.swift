@@ -16,6 +16,15 @@ public enum EditAuthor {
     public static func isAgent(_ author: String) -> Bool {
         !isPerson(author) && author != system
     }
+
+    /// A name a caller gave, trimmed, or nil when it's blank. A blank
+    /// `--author`, `TANDEM_AUTHOR=` (often an unset variable exported) or
+    /// `"author": ""` is no name, not the empty author that means Mike.
+    /// Trimmed the way HTTP headers are, so a name is the same on every route.
+    public static func given(_ name: String?) -> String? {
+        guard let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
 }
 
 /// A place an agent took something out: a stretch of the take cut by a
