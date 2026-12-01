@@ -106,7 +106,7 @@ public enum ServiceOperation: String, CaseIterable, Codable, Sendable {
 /// `author`, so they show up in the app's activity feed and undo menu under
 /// the agent's name.
 public struct CallContext: Sendable {
-    public var author: String
+    public let author: String
 
     public init(author: String = "agent") {
         // A blank name would count as Mike's (EditAuthor.isPerson).
