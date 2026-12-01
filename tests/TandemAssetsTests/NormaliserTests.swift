@@ -199,6 +199,41 @@ final class NormaliserTests: XCTestCase {
         }
     }
 
+    func testOpaqueWebMKeepsColoursAndAudio() async throws {
+        guard let ffmpeg = FFmpeg.locate() else { throw XCTSkip("ffmpeg isn't installed") }
+        let picture = "color=c=black:s=64x64:d=0.5:r=30,format=rgba,"
+            + "geq=r='if(lt(X,32),255,192)':g='if(lt(X,32),0,64)':b='if(lt(X,32),0,32)':a='255'"
+        let cases = [
+            (name: "opaque untagged VP9", filter: "format=yuv420p"),
+            (name: "opaque tagged BT.709", filter: "scale=out_color_matrix=bt709,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"),
+            (name: "opaque full range", filter: "scale=out_range=pc,format=yuv420p,setparams=range=pc")
+        ]
+        for testCase in cases {
+            let folder = tempFolder("opaque-webm")
+            let input = folder.appendingPathComponent("original.webm")
+            try ffmpeg.run([
+                "-y", "-v", "error",
+                "-f", "lavfi", "-i", "\(picture),\(testCase.filter)",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=0.5:sample_rate=48000",
+                "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-c:a", "libopus", input.path
+            ])
+
+            let result = try await AssetNormaliser(ffmpeg: ffmpeg).normalise(input, into: folder)
+            XCTAssertFalse(result.hasAlpha, testCase.name)
+            XCTAssertTrue(result.hasAudio, testCase.name)
+            XCTAssertEqual(result.file, "normalised.mov", testCase.name)
+
+            let movie = folder.appendingPathComponent("normalised.mov")
+            for (x, expected) in [(16, [255, 0, 0]), (48, [192, 64, 32])] {
+                let pixel = try await Generated.pixel(of: movie, x: x, y: 32)
+                let rgb = [pixel.red, pixel.green, pixel.blue]
+                XCTAssertTrue(zip(rgb, expected).allSatisfy { abs($0 - $1) <= 6 }, "\(testCase.name): \(rgb), not about \(expected)")
+            }
+            let leftovers = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix("intermediate-") }
+            XCTAssertTrue(leftovers.isEmpty, testCase.name)
+        }
+    }
+
     /// Stock sticker packs (Storyblocks, Motion Array, older VideoHive)
     /// ship QuickTime Animation and PNG-in-MOV files, which AVFoundation
     /// can't decode. They go the WebM way: ffmpeg, ProRes 4444, HEVC with

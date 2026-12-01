@@ -52,9 +52,9 @@ public struct NormalisedAsset: Codable, Equatable, Sendable {
 ///   waveform peaks (`peaks.bin`). 48 kHz PCM files and beds over 20
 ///   minutes are measured but used as they are.
 /// - Animated GIF, WebP and APNG: HEVC with alpha, via ImageIO.
-/// - WebM, and MOVs macOS can't decode (QuickTime Animation and PNG, as
-///   stock sticker packs ship): HEVC with alpha, via ffmpeg and ProRes 4444
-///   (`HEVCTranscoder`).
+/// - WebM, and MOVs or MP4s macOS can't decode (QuickTime Animation, PNG,
+///   VP9, AV1): HEVC via ffmpeg (`HEVCTranscoder`), using a ProRes 4444
+///   intermediate only when alpha must be kept.
 /// - Lottie: rendered offscreen with alpha into HEVC with alpha.
 /// - SVG: PNG at twice the size it's likely to be shown.
 /// - Fonts: registered with Core Text.

@@ -21,6 +21,9 @@ public final class AnalysisCache: @unchecked Sendable {
     public static let defaultSizeLimit: Int64 = 50 * 1024 * 1024 * 1024
     static let manifestName = "entry.json"
     static let temporaryPrefix = ".tmp-"
+    static let lockFileName = ".lock"
+    static let writerFileName = ".writer"
+    private static let internalFileNames: Set<String> = [lockFileName, writerFileName]
 
     public let root: URL
     private let lock = NSLock()
@@ -29,6 +32,9 @@ public final class AnalysisCache: @unchecked Sendable {
     private var sizes: [String: Int64]?
     private var touched: [String: Date] = [:]
     private var writing: Set<URL> = []
+    /// Open `flock` descriptors for active `.tmp-*` folders so other processes
+    /// see live writes and dead processes' folders can be reclaimed right away.
+    private var lockDescriptors: [URL: Int32] = [:]
 
     public init(root: URL, sizeLimit: Int64 = AnalysisCache.defaultSizeLimit) {
         self.root = root.standardizedFileURL
@@ -37,6 +43,15 @@ public final class AnalysisCache: @unchecked Sendable {
 
     public convenience init(folder: ProjectFolder, sizeLimit: Int64 = AnalysisCache.defaultSizeLimit) {
         self.init(root: folder.cacheFolder, sizeLimit: sizeLimit)
+    }
+
+    deinit {
+        let fds = lock.withLock { () -> [Int32] in
+            let open = Array(lockDescriptors.values)
+            lockDescriptors.removeAll()
+            return open
+        }
+        fds.forEach { close($0) }
     }
 
     /// Entries are evicted, least recently used first, once the total size
@@ -96,8 +111,16 @@ public final class AnalysisCache: @unchecked Sendable {
     public func begin(kind: AnalysisKind, key: String) throws -> Pending {
         let parent = root.appendingPathComponent(kind.rawValue, isDirectory: true)
         let folder = parent.appendingPathComponent("\(Self.temporaryPrefix)\(key.prefix(16))-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         lock.withLock { _ = writing.insert(folder) }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if let fd = Self.acquireLock(in: folder) {
+                lock.withLock { lockDescriptors[folder] = fd }
+            }
+        } catch {
+            releaseTracking(for: folder)
+            throw error
+        }
         return Pending(kind: kind, key: key, folder: folder)
     }
 
@@ -106,7 +129,7 @@ public final class AnalysisCache: @unchecked Sendable {
     /// thrown away.
     @discardableResult
     public func commit(_ pending: Pending, fingerprint: String, algorithmVersion: Int, settings: String, source: String) throws -> URL {
-        defer { lock.withLock { _ = writing.remove(pending.folder) } }
+        defer { releaseTracking(for: pending.folder) }
         let files = try Self.files(in: pending.folder)
         let bytes = files.reduce(Int64(0)) { $0 + $1.size }
         let manifest = CacheManifest(
@@ -115,6 +138,8 @@ public final class AnalysisCache: @unchecked Sendable {
         )
         try CacheManifest.encoder.encode(manifest).write(to: pending.folder.appendingPathComponent(Self.manifestName))
 
+        // Keep `.lock` on disk through `rename` so a concurrent sweeper still
+        // sees the held flock while the folder has a `.tmp-` name.
         let destination = entryURL(kind: pending.kind, key: pending.key)
         if Foundation.rename(pending.folder.path, destination.path) != 0 {
             let error = errno
@@ -132,6 +157,11 @@ public final class AnalysisCache: @unchecked Sendable {
                 throw MediaError.failed("Couldn't store the \(pending.kind.rawValue) result (\(String(cString: strerror(error))))")
             }
         }
+        // Now that the directory is committed (no longer `.tmp-`), remove the
+        // internal lock and writer tracking files before closing the lock fd.
+        for internalName in Self.internalFileNames {
+            try? FileManager.default.removeItem(at: destination.appendingPathComponent(internalName))
+        }
         lock.withLock {
             sizes?["\(pending.kind.rawValue)/\(pending.key)"] = bytes + Int64(manifestSize(destination))
         }
@@ -141,7 +171,15 @@ public final class AnalysisCache: @unchecked Sendable {
 
     public func discard(_ pending: Pending) {
         try? FileManager.default.removeItem(at: pending.folder)
-        lock.withLock { _ = writing.remove(pending.folder) }
+        releaseTracking(for: pending.folder)
+    }
+
+    private func releaseTracking(for folder: URL) {
+        let fd = lock.withLock { () -> Int32? in
+            _ = writing.remove(folder)
+            return lockDescriptors.removeValue(forKey: folder)
+        }
+        if let fd { close(fd) }
     }
 
     public func remove(kind: AnalysisKind, key: String) {
@@ -185,21 +223,149 @@ public final class AnalysisCache: @unchecked Sendable {
         return removed
     }
 
-    /// Deletes temporary folders left by crashed jobs.
+    /// Deletes temporary folders left by crashed jobs, without touching any
+    /// folder actively locked by a live job in this or another process, and
+    /// without unlinking files while an orphaned subprocess is still writing.
     public func removeStaleTemporaryFolders(olderThan age: TimeInterval = 3600) {
         let active = lock.withLock { writing }
         let cutoff = Date().addingTimeInterval(-age)
+        let currentPID = getpid()
         for kind in AnalysisKind.allCases {
             let parent = root.appendingPathComponent(kind.rawValue, isDirectory: true)
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: parent.path) else { continue }
             for name in names where name.hasPrefix(Self.temporaryPrefix) {
                 let url = parent.appendingPathComponent(name, isDirectory: true)
                 guard !active.contains(url) else { continue }
-                // A long build in another process keeps writing its file, so
-                // the newest date inside says whether anyone is still at it.
-                if Self.lastModified(url) < cutoff { try? FileManager.default.removeItem(at: url) }
+                let lockURL = url.appendingPathComponent(Self.lockFileName)
+                if FileManager.default.fileExists(atPath: lockURL.path) {
+                    let fd = open(lockURL.path, O_RDONLY | O_CLOEXEC)
+                    if fd >= 0 {
+                        defer { close(fd) }
+                        // Another live writer holds the advisory lock: leave it alone.
+                        if flock(fd, LOCK_EX | LOCK_NB) != 0 { continue }
+                        if let owner = Self.readLockOwner(from: lockURL),
+                           owner.pid != currentPID,
+                           !Self.isProcessAlive(pid: owner.pid, startTime: owner.startTime) {
+                            // The owning process is dead and no live writer holds the lock.
+                            // Terminate any orphaned subprocess still writing into this folder
+                            // before unlinking so it can't keep growing a hidden file.
+                            if Self.stopOrphanedWriter(in: url, ownerIsDead: true) {
+                                try? FileManager.default.removeItem(at: url)
+                            }
+                            continue
+                        }
+                        if Self.lastModified(url) < cutoff, Self.stopOrphanedWriter(in: url, ownerIsDead: false) {
+                            try? FileManager.default.removeItem(at: url)
+                        }
+                        continue
+                    }
+                }
+                // Legacy folder without a lock file: a long build in another process
+                // keeps writing its file, so the newest date inside says whether
+                // anyone is still at it.
+                if Self.lastModified(url) < cutoff, Self.stopOrphanedWriter(in: url, ownerIsDead: false) {
+                    try? FileManager.default.removeItem(at: url)
+                }
             }
         }
+    }
+
+    /// Records a child subprocess (such as ffmpeg) writing into a `.tmp-*`
+    /// staging folder so a crash sweep can stop an orphan before unlinking
+    /// files it still has open.
+    public static func recordWriterProcess(_ pid: pid_t, in folder: URL) {
+        guard pid > 0, folder.lastPathComponent.hasPrefix(temporaryPrefix) else { return }
+        let start = processStartTime(pid: pid)
+        let line = "\(pid) \(start?.sec ?? 0) \(start?.usec ?? 0)\n"
+        try? line.write(to: folder.appendingPathComponent(writerFileName), atomically: true, encoding: .utf8)
+    }
+
+    /// Removes the recorded child subprocess entry once the subprocess exits.
+    public static func clearWriterProcess(in folder: URL) {
+        guard folder.lastPathComponent.hasPrefix(temporaryPrefix) else { return }
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent(writerFileName))
+    }
+
+    /// Returns true if no recorded writer subprocess is still running in
+    /// `folder`. When `ownerIsDead` is true and the writer has a verified
+    /// start time, terminates the orphaned subprocess and waits briefly for it
+    /// to exit so unlinking the folder won't leave a growing unlinked inode.
+    private static func stopOrphanedWriter(in folder: URL, ownerIsDead: Bool) -> Bool {
+        let writerURL = folder.appendingPathComponent(writerFileName)
+        guard let writer = readLockOwner(from: writerURL) else { return true }
+        guard isProcessAlive(pid: writer.pid, startTime: writer.startTime) else { return true }
+        guard ownerIsDead, writer.startTime != nil else { return false }
+        _ = kill(writer.pid, SIGTERM)
+        let termDeadline = Date().addingTimeInterval(0.5)
+        while Date() < termDeadline {
+            if !isProcessAlive(pid: writer.pid, startTime: writer.startTime) { return true }
+            usleep(20_000)
+        }
+        _ = kill(writer.pid, SIGKILL)
+        let killDeadline = Date().addingTimeInterval(0.5)
+        while Date() < killDeadline {
+            if !isProcessAlive(pid: writer.pid, startTime: writer.startTime) { return true }
+            usleep(20_000)
+        }
+        return !isProcessAlive(pid: writer.pid, startTime: writer.startTime)
+    }
+
+    /// Creates and locks `.lock` inside `folder`, recording this process's PID
+    /// and start time so a later sweep can distinguish a crashed process from
+    /// an active one even if the PID is later reused.
+    private static func acquireLock(in folder: URL) -> Int32? {
+        let lockURL = folder.appendingPathComponent(lockFileName)
+        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return nil
+        }
+        let pid = getpid()
+        let start = processStartTime(pid: pid)
+        let line = "\(pid) \(start?.sec ?? 0) \(start?.usec ?? 0)\n"
+        _ = ftruncate(fd, 0)
+        _ = lseek(fd, 0, SEEK_SET)
+        let bytes = Array(line.utf8)
+        _ = bytes.withUnsafeBytes { ptr in
+            guard let base = ptr.baseAddress else { return 0 }
+            return write(fd, base, ptr.count)
+        }
+        return fd
+    }
+
+    private struct LockOwner {
+        var pid: pid_t
+        var startTime: (sec: Int, usec: Int32)?
+    }
+
+    private static func readLockOwner(from url: URL) -> LockOwner? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let parts = text.split(whereSeparator: \.isWhitespace)
+        guard let first = parts.first, let pid = pid_t(first), pid > 0 else { return nil }
+        if parts.count >= 3, let sec = Int(parts[1]), let usec = Int32(parts[2]), sec > 0 {
+            return LockOwner(pid: pid, startTime: (sec, usec))
+        }
+        return LockOwner(pid: pid, startTime: nil)
+    }
+
+    private static func processStartTime(pid: pid_t) -> (sec: Int, usec: Int32)? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let start = info.kp_proc.p_starttime
+        return (start.tv_sec, start.tv_usec)
+    }
+
+    private static func isProcessAlive(pid: pid_t, startTime: (sec: Int, usec: Int32)?) -> Bool {
+        guard pid > 0 else { return false }
+        if kill(pid, 0) != 0 && errno == ESRCH { return false }
+        if let startTime, let current = processStartTime(pid: pid),
+           current.sec != startTime.sec || current.usec != startTime.usec {
+            return false
+        }
+        return true
     }
 
     struct EntryInfo {
@@ -262,6 +428,7 @@ public final class AnalysisCache: @unchecked Sendable {
         var files: [(String, Int64)] = []
         let base = folder.standardizedFileURL.path + "/"
         for case let url as URL in enumerator {
+            guard !internalFileNames.contains(url.lastPathComponent) else { continue }
             let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
             guard values.isRegularFile == true else { continue }
             let path = url.standardizedFileURL.path
@@ -270,12 +437,13 @@ public final class AnalysisCache: @unchecked Sendable {
         return files
     }
 
-    /// The newest modification date of a folder or anything in it.
+    /// The newest modification date of a folder or any result file in it.
     static func lastModified(_ folder: URL) -> Date {
         let key = URLResourceKey.contentModificationDateKey
         var newest = (try? folder.resourceValues(forKeys: [key]))?.contentModificationDate ?? .distantPast
         if let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [key]) {
             for case let url as URL in enumerator {
+                guard !internalFileNames.contains(url.lastPathComponent) else { continue }
                 if let date = (try? url.resourceValues(forKeys: [key]))?.contentModificationDate, date > newest { newest = date }
             }
         }

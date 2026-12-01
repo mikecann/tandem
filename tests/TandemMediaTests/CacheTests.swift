@@ -111,4 +111,92 @@ final class AnalysisCacheTests: TempFolderTestCase {
         XCTAssertNil(cache.lookup(kind: .proxy, key: "a"))
         XCTAssertNotNil(cache.lookup(kind: .proxy, key: "b"))
     }
+
+    func testDeadProcessTemporaryFolderIsSweptImmediatelyDespiteLongAge() throws {
+        // Spawn and reap a trivial subprocess to get a PID that is definitely dead.
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try child.run()
+        child.waitUntilExit()
+        let deadPID = child.processIdentifier
+
+        let staging = temp.appendingPathComponent("converted/.tmp-dead-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 256).write(to: staging.appendingPathComponent("intermediate-1.mov"))
+        // Write an unlocked owner lockfile referencing the exited process.
+        try "\(deadPID) 0 0\n".write(to: staging.appendingPathComponent(AnalysisCache.lockFileName), atomically: true, encoding: .utf8)
+
+        // Even with the default 1-hour age threshold and a fresh mtime, a dead owner's folder is removed right away.
+        AnalysisCache(root: temp).removeStaleTemporaryFolders(olderThan: 3600)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+    }
+
+    func testLiveLockedTemporaryFolderFromAnotherInstanceSurvivesZeroAgeSweep() throws {
+        let writer = AnalysisCache(root: temp)
+        let pending = try writer.begin(kind: .converted, key: "active-job")
+        let intermediate = pending.folder.appendingPathComponent("intermediate.mov")
+        try Data(repeating: 1, count: 128).write(to: intermediate)
+        let oldDate = Date(timeIntervalSinceNow: -7200)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: intermediate.path)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: pending.folder.path)
+
+        // A separate cache instance (as another Tandem process would have) must not delete a locked folder.
+        AnalysisCache(root: temp).removeStaleTemporaryFolders(olderThan: 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pending.folder.path))
+
+        writer.discard(pending)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pending.folder.path))
+    }
+
+    func testCommittedEntryDoesNotExposeLockFileInManifestOrFolder() throws {
+        let cache = AnalysisCache(root: temp)
+        let key = AnalysisCache.key(fingerprint: "f", kind: .converted, algorithmVersion: 1, settings: "{}")
+        let pending = try cache.begin(kind: .converted, key: key)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pending.folder.appendingPathComponent(AnalysisCache.lockFileName).path))
+        AnalysisCache.recordWriterProcess(getpid(), in: pending.folder)
+        try Data(repeating: 3, count: 64).write(to: pending.folder.appendingPathComponent("video.mov"))
+
+        let folder = try cache.commit(pending, fingerprint: "f", algorithmVersion: 1, settings: "{}", source: "clip.mp4")
+        let manifest = try XCTUnwrap(cache.manifest(kind: .converted, key: key))
+        XCTAssertEqual(manifest.files, ["video.mov"])
+        XCTAssertEqual(manifest.bytes, 64)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(AnalysisCache.lockFileName).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(AnalysisCache.writerFileName).path))
+    }
+
+    func testDeadOwnerSweepStopsOrphanedWriterSubprocessBeforeRemovingFolder() throws {
+        let cache = AnalysisCache(root: temp)
+        let parent = temp.appendingPathComponent(AnalysisKind.converted.rawValue, isDirectory: true)
+        let deadDir = parent.appendingPathComponent(".tmp-orphan-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: deadDir, withIntermediateDirectories: true)
+
+        // Obtain a guaranteed-dead PID to represent the crashed Tandem process.
+        let deadOwner = Process()
+        deadOwner.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try deadOwner.run()
+        deadOwner.waitUntilExit()
+        try "\(deadOwner.processIdentifier) 1 0\n".write(
+            to: deadDir.appendingPathComponent(AnalysisCache.lockFileName),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        // Spawn a live child representing an orphaned ffmpeg still writing into the folder.
+        let orphan = Process()
+        orphan.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        orphan.arguments = ["30"]
+        try orphan.run()
+        defer {
+            if orphan.isRunning { orphan.terminate() }
+            orphan.waitUntilExit()
+        }
+        AnalysisCache.recordWriterProcess(orphan.processIdentifier, in: deadDir)
+        try Data("growing".utf8).write(to: deadDir.appendingPathComponent("intermediate.mov"))
+
+        cache.removeStaleTemporaryFolders(olderThan: 3600)
+
+        orphan.waitUntilExit()
+        XCTAssertFalse(orphan.isRunning, "sweep must stop an orphaned writer before unlinking its folder")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deadDir.path))
+    }
 }

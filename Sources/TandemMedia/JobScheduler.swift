@@ -452,6 +452,7 @@ final class JobContext: @unchecked Sendable {
     private let encoderLock: EncoderLock?
     private let lock = NSLock()
     private var cancelled = false
+    private var cancelHandlers: [UUID: @Sendable () -> Void] = [:]
     private var note: String?
     private var holdsEncoder = false
     private var lastEncoderCheck = Date.distantPast
@@ -466,7 +467,33 @@ final class JobContext: @unchecked Sendable {
 
     var isCancelled: Bool { lock.withLock { cancelled } || Task.isCancelled }
 
-    func markCancelled() { lock.withLock { cancelled = true } }
+    func markCancelled() {
+        let handlers = lock.withLock { () -> [@Sendable () -> Void] in
+            cancelled = true
+            let registered = Array(cancelHandlers.values)
+            cancelHandlers.removeAll()
+            return registered
+        }
+        handlers.forEach { $0() }
+    }
+
+    /// Registers a callback invoked immediately if the job is already
+    /// cancelled, or as soon as `markCancelled()` runs.
+    @discardableResult
+    func addCancelHandler(_ handler: @escaping @Sendable () -> Void) -> UUID {
+        let token = UUID()
+        let alreadyCancelled = lock.withLock { () -> Bool in
+            if cancelled { return true }
+            cancelHandlers[token] = handler
+            return false
+        }
+        if alreadyCancelled { handler() }
+        return token
+    }
+
+    func removeCancelHandler(_ token: UUID) {
+        lock.withLock { _ = cancelHandlers.removeValue(forKey: token) }
+    }
 
     func raise(to qos: DispatchQoS.QoSClass) {
         lock.withLock { if qos.rawValue.rawValue > currentQoS.rawValue.rawValue { currentQoS = qos } }

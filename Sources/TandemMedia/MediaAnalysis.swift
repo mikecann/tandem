@@ -433,6 +433,7 @@ public final class MediaAnalysis: @unchecked Sendable {
         guard let expected = Fingerprint(fingerprint), expected.matchesStat(of: source) else {
             throw MediaError.fileChanged(item.path)
         }
+        if kind == .converted { cache.removeStaleTemporaryFolders() }
         let pending = try cache.begin(kind: kind, key: key)
         do {
             try await AnalysisJobs.run(kind, source: input, item: item, settings: settings, into: pending.folder, context: context, timeRange: timeRange,

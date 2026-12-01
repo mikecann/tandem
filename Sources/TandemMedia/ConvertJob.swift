@@ -13,8 +13,21 @@ enum ConvertJob {
         guard let ffmpeg else {
             throw MediaError.failed("macOS can't decode \(codec), and converting it needs ffmpeg: \(FFmpeg.installHint)")
         }
+        try context.checkCancellation()
         context.progress(0, message: "Converting \(codec) to HEVC")
-        try await HEVCTranscoder.transcode(source, to: folder.appendingPathComponent(file), ffmpeg: ffmpeg, includeAudio: false, alphaHint: item.hasAlpha, qos: context.qos)
+        let output = folder.appendingPathComponent(file)
+        let qos = context.qos
+        let alphaHint = item.hasAlpha
+        let task = Task {
+            try await HEVCTranscoder.transcode(source, to: output, ffmpeg: ffmpeg, includeAudio: false, alphaHint: alphaHint, qos: qos)
+        }
+        let token = context.addCancelHandler { task.cancel() }
+        defer { context.removeCancelHandler(token) }
+        _ = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 }
 
@@ -46,6 +59,9 @@ extension MediaItem {
         case "AVdh": return "DNxHR"
         case "CFHD": return "CineForm"
         case "Hap1", "Hap5", "HapY", "HapM", "HapA", "Hap7": return "HAP"
+        case "vp09", "vp9 ": return "VP9"
+        case "vp08", "vp8 ": return "VP8"
+        case "av01": return "AV1"
         default: return "\(code.trimmingCharacters(in: .whitespaces)) video"
         }
     }
