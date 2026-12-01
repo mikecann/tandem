@@ -23,6 +23,11 @@ final class TimeInputTests: XCTestCase {
     func testEditCommandsWithTimesFarOutAreBadRequests() throws {
         let far = #"{"commands": [{"rippleDeleteRange": {"range": {"start": 0, "duration": 1700000000000}}}]}"#
         XCTAssertThrowsError(try ServiceJSON.decodeRequest(ApplyRequest.self, from: Data(far.utf8)))
+        for json in [#"{"commands": [{"blade": {"at": "inf"}}]}"#, #"{"commands": [{"updateClip": {"clipID": "clip_a", "patch": {"audio": {"fadeIn": "nan"}}}}]}"#] {
+            XCTAssertThrowsError(try ServiceJSON.decodeRequest(ApplyRequest.self, from: Data(json.utf8))) { error in
+                XCTAssertEqual((error as? ServiceError)?.code, "badRequest", "\(json): \(error)")
+            }
+        }
         let near = #"{"commands": [{"rippleDeleteRange": {"range": {"start": 0, "duration": 2}}}]}"#
         XCTAssertEqual(try ServiceJSON.decodeRequest(ApplyRequest.self, from: Data(near.utf8)).commands.count, 1)
         // A project file reads them, saturating, so whatever was saved opens.
