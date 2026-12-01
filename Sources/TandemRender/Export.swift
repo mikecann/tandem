@@ -98,6 +98,10 @@ final class ExportPipeline: @unchecked Sendable {
         if let reason = RenderOutputs.protectedReason(output, project: context.project, folder: context.folder) {
             throw RenderError.export("\(reason); export somewhere else")
         }
+        // The file is written hidden beside it first, and that's replaced too.
+        if RenderOutputs.protectedReason(partial, project: context.project, folder: context.folder) != nil {
+            throw RenderError.export("\(partial.lastPathComponent) is media in this project, and an export to \(output.lastPathComponent) is written there first; export somewhere else")
+        }
         // Re-exporting over an earlier Tandem export is normal, and those
         // have their snapshot beside them. Anything else at that path (an
         // old Filmora render, a download) isn't ours to replace.

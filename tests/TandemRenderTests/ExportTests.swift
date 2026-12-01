@@ -420,6 +420,8 @@ final class ExportTests: XCTestCase {
         while await EncoderLock.shared.waitingCount == 0, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
+        let waiting = await EncoderLock.shared.waitingCount
+        XCTAssertEqual(waiting, 1, "the re-export never queued for the encoder, so this didn't test the wait")
         queued.cancel()
         await EncoderLock.shared.release()
         do {
