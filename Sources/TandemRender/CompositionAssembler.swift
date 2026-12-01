@@ -161,6 +161,7 @@ enum CompositionAssembler {
         for font in ProjectFonts.missing(in: project, drawnOnly: true, format: context.format) {
             warnings.add(font.warning)
         }
+        UnreadableInputs.warnings(in: project, folder: context.folder, format: context.format).forEach { warnings.add($0) }
         let media = Dictionary(project.media.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let clips = Dictionary(project.videoTracks.flatMap(\.clips).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let frameDuration = project.settings.frameRate.frameDuration

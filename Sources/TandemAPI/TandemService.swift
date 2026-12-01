@@ -936,6 +936,18 @@ public final class TandemService: @unchecked Sendable {
         for font in ProjectFonts.missing(in: project) {
             issues.append(ValidationIssue(.warning, font.warning, objectID: font.clipIDs.first))
         }
+        // A grade whose LUT is gone renders ungraded rather than failing.
+        let clips = project.allTracks.flatMap(\.clips)
+        for clip in clips {
+            for path in UnreadableInputs.unreadableLUTs(clip.video?.effects ?? [], folder: folder) {
+                issues.append(ValidationIssue(.warning, "LUT \(path) on clip \(clip.id) can't be read, so it plays ungraded.", objectID: clip.id))
+            }
+        }
+        for item in project.media where clips.contains(where: { $0.mediaID == item.id }) {
+            for path in UnreadableInputs.unreadableLUTs(item.look, folder: folder) {
+                issues.append(ValidationIssue(.warning, "LUT \(path) in the look of \(item.path) can't be read, so its clips play ungraded.", objectID: item.id))
+            }
+        }
         return ValidateResult(revision: revision, ok: !issues.contains { $0.severity == .error }, issues: issues)
     }
 
