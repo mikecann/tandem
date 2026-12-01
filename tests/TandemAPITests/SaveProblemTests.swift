@@ -57,6 +57,34 @@ final class SaveProblemTests: XCTestCase {
         XCTAssertNil(reopened.close())
     }
 
+    /// Edits a crash (or a failed closing save) left in the journal still
+    /// open when the file can't be written yet. Opening used to insist on
+    /// saving them first and refused with the save's error, so neither the
+    /// app nor an agent could open the project until the disk had room.
+    func testRecoveredEditsOpenEvenWhenTheyCantBeSavedYet() throws {
+        let url = folder.appendingPathComponent("Video.tandem")
+        let session = try ProjectSession.create(at: url, owner: .cli)
+        session.autosaveDelay = 3600
+        try session.coordinator.apply(marker("mk_a"))
+        writable(false)
+        XCTAssertNotNil(session.close(), "the closing save fails and leaves the edit in the journal")
+
+        let reopened = try ProjectSession.open(url, owner: .cli)
+        XCTAssertTrue(reopened.recoveredEdits)
+        XCTAssertEqual(reopened.coordinator.project.markers.map(\.id), ["mk_a"])
+        XCTAssertNotNil(reopened.saveProblem, "and it says it isn't saved")
+        XCTAssertTrue(reopened.isDirty)
+        try reopened.coordinator.apply(marker("mk_b"))
+
+        // Once the file can be written, nothing was lost.
+        writable(true)
+        XCTAssertNil(reopened.close())
+        let again = try ProjectSession.open(url, owner: .cli)
+        XCTAssertFalse(again.recoveredEdits)
+        XCTAssertEqual(Set(again.coordinator.project.markers.map(\.id)), ["mk_a", "mk_b"])
+        XCTAssertNil(again.close())
+    }
+
     func testAutosaveKeepsTryingUntilItWorks() throws {
         let url = folder.appendingPathComponent("Video.tandem")
         let session = try ProjectSession.create(at: url, owner: .cli)

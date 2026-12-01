@@ -129,7 +129,18 @@ public final class ProjectSession: @unchecked Sendable {
             // An agent's edits a crash left in the journal still want review.
             session.review.catchUp(replays)
             session.startAutosave()
-            if recovered { try session.save() }
+            if recovered {
+                // A file that can't be written yet (a full disk, a folder
+                // gone read-only) still opens with what it recovered: the
+                // edits stay in the journal, saveProblem says why, and
+                // autosave keeps trying. Refusing to open would lock Mike
+                // and every agent out of the project until it could save.
+                do {
+                    try session.save()
+                } catch {
+                    session.scheduleAutosave(after: session.autosaveRetryDelay)
+                }
+            }
             return session
         } catch {
             lock.release()
