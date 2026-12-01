@@ -52,8 +52,8 @@ rounds up.
    transcript, and never poll `tandem media` or `tandem status` in a sleep
    loop. Only if Tandem's transcript can't do it (a language its
    engines don't support), local Whisper runs offline:
-   `mlx_whisper --model mlx-community/whisper-large-v3-turbo --language en --word-timestamps True -o "$TMPDIR" <file>`
-   (one file per call; on long recordings with silences add
+   `taskpolicy -b mlx_whisper --model mlx-community/whisper-large-v3-turbo --language <code> --word-timestamps True -o "$TMPDIR" <file>`
+   (one short file per call, a long recording on Tinker Desk; on long recordings with silences add
    `--condition-on-previous-text False`, or it loops one phrase through
    the quiet).
 2. **Edit in labelled batches.** `tandem apply '{"label": "B-roll over the
@@ -480,14 +480,18 @@ transitions, media or markers.
 
 ## How Mike likes the rest of the edit
 
+Project folders named below that aren't in `~/dev/convex/convex-videos/`
+any more are archived on Bruce: `~/dev/convex/convex-videos/ARCHIVED.md`
+says how to bring one back.
+
 ### Before the first hand-back, every time
 
 Mike's words on the Convex Auth v2 video (12 Nov 2026), after a first cut
 that missed these: "It doesn't seem like you... remember the ways that we
 usually like to edit." Check each one before `tandem handback` (it
 refuses until `tandem check` has run on your changes, and the check notes
-bare claims and missing outro stings and wipes, but not the rest of this
-list):
+bare claims, missing outro stings and wipes, an unusual PiP, long
+mid-sentence pauses and faceWaits, but not the rest of this list):
 
 - **Start the cutout matte when the project is made.** PiP is `pipRight`
   with the cutout, always. A long 4K take mattes for hours, so put one
@@ -611,7 +615,8 @@ From his review comments on the Daytona and Build Your Own Convex videos
   pop in from the side or something, And make him say hello like he did in
   the other one" (2026-10-26). Reuse the archived green-screen clips and
   voice, keyed to HEVC with alpha (`avconvert --preset
-  PresetHEVCHighestQualityWithAlpha`; Tandem couldn't read ffmpeg's
+  PresetHEVCHighestQualityWithAlpha` on Tinker Desk, as it drives the
+  hardware encoder; Tandem couldn't read ffmpeg's
   hevc_videotoolbox file), and land the hello in a pause in his speech. The
   build is in `component-tree-switcher/notes.md`.
 - **Show what he says in a live demo too.** In his last review of the
@@ -671,8 +676,8 @@ From his review comments on the Daytona and Build Your Own Convex videos
   without fighting them: Rhodes, soft pads, round bass and brushed drums at
   about 85 BPM, with no hi-hats, bells, glockenspiel or marimba.
 - **Show options in the chat.** When he's picking between looks, beds or
-  layouts, send the stills or preview MP4s as files in the conversation,
-  not paths: "How do I view those? Can you just show me them in here?"
+  layouts, put the stills or preview MP4s in Threadbear's `show_options`
+  window, not paths: "How do I view those? Can you just show me them in here?"
   (Ian video).
 - **Re-check the music after his own edit pass.** He locks the music track
   so his cuts can't slice it, but a locked track never moves, so his ripple
@@ -713,12 +718,12 @@ From his review comments on the Daytona and Build Your Own Convex videos
   frame its element visibly changes, within 80 ms either way. Steps replayed
   from a script's `setTimeout` drift about 6% against the recording, so time
   them from the frames, not the script. Drop duplicates under 34 ms apart
-  (the same frame). A reusable tool for this is being packaged at
-  `~/dev/convex/convex-videos/tools/explainer-sfx/`: use it once it's there
+  (the same frame). Use `~/dev/convex/convex-videos/tools/explainer-sfx/` (read its README)
   rather than writing your own.
 - **Page changes in an explainer or slides** push: a 0.7 s push in its
   default direction on the Screen track only, with the light swoosh
-  (`"sound": {"gainDB": -23.3, "offset": -0.39}`), so he stays put in his
+  (`"sound": {"mediaID": "<id>", "gainDB": -23.3, "offset": -0.39}`, the
+  media ID from `tandem assets use elevenlabs:sfx_2ybnc2tu`; docs/agents/sound.md), so he stays put in his
   corner ("don't slide me, just slide the screen"). Pushes, not slides:
   "pushes are better than slides" (BYOC v2). It breaks the sections up
   visually. Check the page flip isn't within half the push's length of the
@@ -1045,7 +1050,7 @@ scripts and the speaker tracker are in
 - **Full-bleed, not framed.** Mike compared a framed layout (hook title
   above a square window of the talk over a blurred copy, captions below)
   with a 9:16 crop on the speaker, and picked full-bleed: "the full bleed is
-  probably better". Use `tandem new --portrait` and crop each camera angle
+  probably better". Use `tandem new "<Name>.tandem" --portrait` and crop each camera angle
   separately (blade at the filmmaker's cuts). Where the speaker walks, follow
   him with `video.transform.position` keyframes every 0.5 s from a smoothed
   track. Track the upper body only: on the front shot the light wood floor
@@ -1301,7 +1306,7 @@ and the upload batch.
   `tandem short` left his face at the left edge ("why is my face not centre
   on these shorts?"). Set each full-frame camera clip's position x to
   0.5 + (0.5 - faceX) x scale: 0.832 and 0.784 at scale 3.16.
-- **Measure his face per take, and move captions off it when he's full frame** (Sammy Cam Shorts, 1 Dec 2026). The 39.5% nose figure below didn't hold for the Sammy Cam studio take: Vision measured 48%, and x 0.832 put his face at the right edge. Render a frame and measure (`/usr/bin/swift` Vision face rectangles) before setting x. Captions at y 0.47 sit under the window but land on his mouth at full-frame scale 3.16: put them at 0.47 only while B-roll is up and about 0.73 (his chest) while he's full frame, hook titles at about 0.60. A splice Short (intro from one part, payoff from later) is scripted end to end in `sammy-cam/.work/shorts/` (cut, layout with letterboxed text shots over a blurred backdrop, face tracking for phone takes, captions, bed). The undo stack only holds about 20 edits, so fix a bad splice edge with a rippled `trim` rather than undoing back past the cut.
+- **Measure his face per take, and move captions off it when he's full frame** (Sammy Cam Shorts, 1 Dec 2026). The 39.5% nose figure above didn't hold for the Sammy Cam studio take: Vision measured 48%, and x 0.832 put his face at the right edge. Render a frame and measure (`/usr/bin/swift` Vision face rectangles) before setting x. Captions at y 0.47 sit under the window but land on his mouth at full-frame scale 3.16: put them at 0.47 only while B-roll is up and about 0.73 (his chest) while he's full frame, hook titles at about 0.60. A splice Short (intro from one part, payoff from later) is scripted end to end in `sammy-cam/.work/shorts/` (cut, layout with letterboxed text shots over a blurred backdrop, face tracking for phone takes, captions, bed). The undo stack only holds about 20 edits, so fix a bad splice edge with a rippled `trim` rather than undoing back past the cut.
 - **B-roll cut from an edited, published video** (Christmas lights Short, 1 Dec 2026, `~/dev/convex/convex-videos/christmas-lights-short/`): its shots sit between cuts to Mike's old talking head and its own transitions, so a source time picked off a 3 s contact sheet can open or close on a few frames of the old face or a half-wiped split frame. Mike: "At six seconds in it flashes very briefly showing me which is really kind of disorientating." After placing, render `tandem frames` at every such clip's first and last frame (start + 0.02, end - 0.04) and move the source start past any face or wipe. Pick shots from a 360p copy (`yt-dlp -f "bv*[height<=360][ext=mp4]"`): seeking a 4K VP9 file for a sheet took minutes a frame under load. And a coughed or throat-cleared start can come back from the transcript as a real word ("it"): when Mike says he cleared his throat at a time, cut that clip's sound even though the transcript has a word there.
 - **Lay one music bed under each Short.** The long video's music track is
   locked, so it doesn't follow the cuts that stitch a Short together, and a
@@ -1331,8 +1336,8 @@ and the upload batch.
 - **Schedule them apart:** one public straight away, then one a day at the
   long video's slot, each linking the full video in its description. Upload
   with yt-channel-manager's Shorts batch (plan, preflight, his approval,
-  run). Pointing each Short's "Related video" at the long video is a Studio
-  step for Mike.
+  run). Then point each Short's "Related video" at the long video
+  with BrowserBear once it's public (convex-videos AGENTS.md, `related.sh`).
 
 ### A model shoot-out with a live demo: Muse Wonder (October 2026)
 
@@ -1774,7 +1779,8 @@ file.
   numbering the Abstract Shorts 01 to 04). It refuses while the project is
   open in the app, so ask Mike to close it first.
 - Never run `open tandem://...` or `tandem url`, and never install, quit
-  or restart the Tandem app, or launch it for anything except opening the
+  or restart the Tandem app (bar `tandem quit-app` for a stale build, as in
+  hand-back), or launch it for anything except opening the
   project at hand-back. While it restarts, commands wait for it (up to 90 s).
 - Mike may be editing at the same time: keep batches small, label them, and
   always pass `--expect`.
@@ -1783,8 +1789,8 @@ file.
 - Use what Tandem does natively instead of workarounds:
   - `holdEdges` on a clip to hold its first or last frame, never a still
     exported from it (stills go stale and flicker);
-  - `addTransition` for transitions (push, slide, cut slide and wipe bring
-    their swoosh);
+  - `addTransition` for transitions (from the CLI, give each push its swoosh
+    with `sound`, as docs/agents/sound.md shows);
   - `tandem cards` for section cards;
   - `zoomToRegion` for zooms, keeping 1080p shots at or under 150% on a 4K
     frame;
