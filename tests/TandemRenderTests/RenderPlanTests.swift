@@ -341,6 +341,13 @@ final class RenderPlanTests: XCTestCase {
         XCTAssertEqual(before.stack.flatMap(\.clipIDs), ["clip_a"])
         XCTAssertEqual(plan.videoSegments.first { $0.clipID == "clip_a" }?.timeline.end, frame)
 
+        // A next clip that draws nothing there (its file is missing) leaves
+        // the frame to the one before, as it was.
+        var orphan = p
+        orphan.videoTracks[0].clips[1] = mediaClip("clip_b", "med_gone", start: 1.267, duration: 1, source: 30)
+        let kept = RenderPlanner.plan(orphan, format: nil, assets: nil)
+        XCTAssertEqual(try XCTUnwrap(kept.instructions.first { $0.range.contains(frame) }).stack.flatMap(\.clipIDs), ["clip_a"])
+
         // With a transition between them the two still overlap through it.
         var joined = p
         joined.videoTracks[0].transitions = [Transition(type: .dissolve, duration: t(0.5), fromClipID: "clip_a", toClipID: "clip_b")]

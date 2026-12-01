@@ -58,10 +58,11 @@ final class SaveProblemTests: XCTestCase {
     }
 
     /// Edits a crash (or a failed closing save) left in the journal still
-    /// open when the file can't be written yet. Opening used to insist on
-    /// saving them first and refused with the save's error, so neither the
-    /// app nor an agent could open the project until the disk had room.
-    func testRecoveredEditsOpenEvenWhenTheyCantBeSavedYet() throws {
+    /// open in the app when the file can't be written yet. Opening used to
+    /// insist on saving them first and refused with the save's error, so
+    /// Mike couldn't open his project until the disk had room. A command
+    /// still refuses, since it would report an edit it couldn't keep.
+    func testRecoveredEditsOpenInTheAppEvenWhenTheyCantBeSavedYet() throws {
         let url = folder.appendingPathComponent("Video.tandem")
         let session = try ProjectSession.create(at: url, owner: .cli)
         session.autosaveDelay = 3600
@@ -69,7 +70,8 @@ final class SaveProblemTests: XCTestCase {
         writable(false)
         XCTAssertNotNil(session.close(), "the closing save fails and leaves the edit in the journal")
 
-        let reopened = try ProjectSession.open(url, owner: .cli)
+        XCTAssertThrowsError(try ProjectSession.open(url, owner: .cli), "a command refuses")
+        let reopened = try ProjectSession.open(url, owner: .app)
         XCTAssertTrue(reopened.recoveredEdits)
         XCTAssertEqual(reopened.coordinator.project.markers.map(\.id), ["mk_a"])
         XCTAssertNotNil(reopened.saveProblem, "and it says it isn't saved")
@@ -79,7 +81,7 @@ final class SaveProblemTests: XCTestCase {
         // Once the file can be written, nothing was lost.
         writable(true)
         XCTAssertNil(reopened.close())
-        let again = try ProjectSession.open(url, owner: .cli)
+        let again = try ProjectSession.open(url, owner: .app)
         XCTAssertFalse(again.recoveredEdits)
         XCTAssertEqual(Set(again.coordinator.project.markers.map(\.id)), ["mk_a", "mk_b"])
         XCTAssertNil(again.close())

@@ -871,16 +871,21 @@ public final class TandemService: @unchecked Sendable {
         var stopped: String?
         steps: while done.count < count {
             do {
+                // The first step is whatever is on top, as a single undo is.
+                // After it, only that author's steps and Tandem's media
+                // scans; after only scans, anyone's but Mike's.
                 var allowed: ((String) -> Bool)?
                 if let run = whose {
                     allowed = { author in author == EditAuthor.system || Self.sameAuthor(author, run) }
+                } else if !done.isEmpty {
+                    allowed = { author in !EditAuthor.isPerson(author) }
                 }
-                switch try step(kind, allowing: allowed) {
+                switch try step(kind, at: done.isEmpty ? expectedRevision : nil, allowing: allowed) {
                 case .done(let next):
                     done.append(next)
                     if whose == nil, next.author != EditAuthor.system { whose = next.author }
                 case .refused(let other):
-                    stopped = "Stopped at an edit by \(other), which it leaves alone."
+                    stopped = "Stopped at an edit by \(EditAuthor.isPerson(other) ? EditAuthor.person : other), which it leaves alone."
                     break steps
                 }
             } catch let error as ServiceError where !done.isEmpty && (error.code == "nothingToUndo" || error.code == "nothingToRedo") {
@@ -909,18 +914,33 @@ public final class TandemService: @unchecked Sendable {
         case refused(author: String)
     }
 
-    /// One undo or redo, unless `allowed` refuses whoever made it.
-    private func step(_ kind: ServiceEvent.Kind, allowing allowed: ((String) -> Bool)? = nil) throws -> Step {
+    /// One undo or redo, unless `allowed` refuses whoever made it. With
+    /// `expected`, only while the project is still at that revision.
+    private func step(_ kind: ServiceEvent.Kind, at expected: Int? = nil, allowing allowed: ((String) -> Bool)? = nil) throws -> Step {
         let (current, revision) = coordinator.snapshot()
+        if let expected, expected != revision {
+            throw ServiceError.wrap(EditError.staleRevision(expected: expected, actual: revision))
+        }
         let action = kind == .undo ? "undo" : "redo"
-        let accept = allowed ?? { _ in true }
-        if let result = kind == .undo ? coordinator.undo(onlyIf: accept) : coordinator.redo(onlyIf: accept) {
+        // Heard inside the coordinator's check, so a refusal and an empty
+        // stack can't be told apart wrongly by an edit landing in between.
+        var refused: String?
+        let accept: (String) -> Bool = { author in
+            if allowed?(author) ?? true { return true }
+            refused = author
+            return false
+        }
+        if let result = kind == .undo ? coordinator.undo(at: expected, onlyIf: accept) : coordinator.redo(at: expected, onlyIf: accept) {
             // The coordinator labels the step "Undo <label>"; report the edit's own label.
             let prefix = kind == .undo ? "Undo " : "Redo "
             let label = result.label.hasPrefix(prefix) ? String(result.label.dropFirst(prefix.count)) : result.label
             return .done(UndoResult(action: action, revision: result.revision, label: label, author: result.author))
         }
-        if let onTop = kind == .undo ? coordinator.undoAuthor : coordinator.redoAuthor, !accept(onTop) { return .refused(author: onTop) }
+        if let refused { return .refused(author: refused) }
+        // An edit landed after the caller's check and before the undo.
+        if let expected, coordinator.revision != expected {
+            throw ServiceError.wrap(EditError.staleRevision(expected: expected, actual: coordinator.revision))
+        }
         // Nothing in memory: fall back to the history of headless edits,
         // which is only used while the project hasn't moved on since.
         let entry = kind == .undo ? history.peekUndo(at: revision) : history.peekRedo(at: revision)
@@ -933,7 +953,12 @@ public final class TandemService: @unchecked Sendable {
         stateLock.lock()
         pendingRestore = (kind, entry.label, entry.author)
         stateLock.unlock()
-        coordinator.reload(entry.project, label: "\(kind == .undo ? "Undo" : "Redo") \(entry.label)", author: entry.author)
+        guard coordinator.reload(entry.project, label: "\(kind == .undo ? "Undo" : "Redo") \(entry.label)", author: entry.author, at: revision) else {
+            stateLock.lock()
+            pendingRestore = nil
+            stateLock.unlock()
+            throw ServiceError.wrap(EditError.staleRevision(expected: revision, actual: coordinator.revision))
+        }
         let newRevision = coordinator.revision
         if kind == .undo {
             history.didUndo(at: revision, replaced: current, newRevision: newRevision)
@@ -972,16 +997,9 @@ public final class TandemService: @unchecked Sendable {
             issues.append(ValidationIssue(.warning, font.warning, objectID: font.clipIDs.first))
         }
         // A grade whose LUT is gone renders ungraded rather than failing.
-        let clips = project.allTracks.flatMap(\.clips)
-        for clip in clips {
-            for path in UnreadableInputs.unreadableLUTs(clip.video?.effects ?? [], folder: folder) {
-                issues.append(ValidationIssue(.warning, "LUT \(path) on clip \(clip.id) can't be read, so it plays ungraded.", objectID: clip.id))
-            }
-        }
-        for item in project.media where clips.contains(where: { $0.mediaID == item.id }) {
-            for path in UnreadableInputs.unreadableLUTs(item.look, folder: folder) {
-                issues.append(ValidationIssue(.warning, "LUT \(path) in the look of \(item.path) can't be read, so its clips play ungraded.", objectID: item.id))
-            }
+        // (Missing stills are missing media, above.)
+        for problem in UnreadableInputs.problems(in: project, folder: folder) where problem.kind == .lut {
+            issues.append(ValidationIssue(.warning, problem.message, objectID: problem.objectID))
         }
         return ValidateResult(revision: revision, ok: !issues.contains { $0.severity == .error }, issues: issues)
     }

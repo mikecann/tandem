@@ -130,14 +130,16 @@ public final class ProjectSession: @unchecked Sendable {
             session.review.catchUp(replays)
             session.startAutosave()
             if recovered {
-                // A file that can't be written yet (a full disk, a folder
-                // gone read-only) still opens with what it recovered: the
-                // edits stay in the journal, saveProblem says why, and
-                // autosave keeps trying. Refusing to open would lock Mike
-                // and every agent out of the project until it could save.
+                // In the app, a file that can't be written yet (a full disk,
+                // a folder gone read-only) still opens with what it
+                // recovered: the edits stay in the journal, the window says
+                // it couldn't save, autosave keeps trying, and closing asks
+                // first. Refusing locked Mike out of his project until it
+                // could save. A command still refuses: it would report its
+                // edit applied while nothing could keep it.
                 do {
                     try session.save()
-                } catch {
+                } catch where owner == .app {
                     session.scheduleAutosave(after: session.autosaveRetryDelay)
                 }
             }
@@ -418,11 +420,12 @@ public final class ProjectSession: @unchecked Sendable {
                 // (a new look, a role) stays, and never the ID, which
                 // updateMedia refuses. Media removed meanwhile stays removed,
                 // and media pointed at another file meanwhile (a relink, a
-                // replaced voice) keeps it: the scan's length and fingerprint
-                // are the old file's, and its analyses would follow them.
+                // voice replaced, in place or not) keeps it: the scan's
+                // length and fingerprint are the old file's, and its
+                // analyses would follow them. The next scan looks again.
                 if let now = current.media(item.id), let old = project.media(item.id), now.path == old.path, old != item,
-                   let before = try? JSONValue.from(old), let after = try? JSONValue.from(item),
-                   var patch = JSONValue.mergePatch(from: before, to: after) {
+                   let before = try? JSONValue.from(old), let after = try? JSONValue.from(item), let present = try? JSONValue.from(now),
+                   var patch = JSONValue.mergePatch(from: before, to: after), Self.untouched(patch, since: before, in: present) {
                     // A file the scan followed to a new name is the same
                     // file: a fingerprint key tells updateMedia so.
                     if case .object(var fields) = patch, fields["path"] != nil, fields["fingerprint"] == nil {
@@ -448,6 +451,13 @@ public final class ProjectSession: @unchecked Sendable {
             commands.append(.removeMedia(mediaID: item.id))
         }
         return (commands, added)
+    }
+
+    /// True when every field `patch` sets still has the value it had in
+    /// `before`, so nothing else changed them while the patch was worked out.
+    static func untouched(_ patch: JSONValue, since before: JSONValue, in present: JSONValue) -> Bool {
+        guard case .object(let fields) = patch, case .object(let was) = before, case .object(let now) = present else { return false }
+        return fields.keys.allSatisfy { was[$0] == now[$0] }
     }
 
     /// Records the API endpoint in the lock so the CLI can find the app.

@@ -67,10 +67,26 @@ final class UnreadableInputsTests: XCTestCase {
         try writePNG("shots/gone.png")
         XCTAssertEqual(UnreadableInputs.warnings(in: project(), folder: ProjectFolder(root: folder)), [])
 
-        // A turned-off LUT isn't drawn, so it isn't missed either.
+        // A turned-off LUT, or one at no strength, isn't drawn, so it isn't
+        // missed either; nor is one on a clip that's off.
         var off = project()
         off.videoTracks[0].clips[0].video?.effects[0].enabled = false
         off.videoTracks[0].clips[0].video?.effects[0].params["path"] = .string("assets/lut/nope.cube")
         XCTAssertEqual(UnreadableInputs.warnings(in: off, folder: ProjectFolder(root: folder)), [])
+        off.videoTracks[0].clips[0].video?.effects[0].enabled = true
+        off.videoTracks[0].clips[0].video?.effects[0].params["intensity"] = .number(0)
+        XCTAssertEqual(UnreadableInputs.warnings(in: off, folder: ProjectFolder(root: folder)), [])
+        off.videoTracks[0].clips[0].video?.effects[0].params["intensity"] = .number(1)
+        off.videoTracks[0].clips[0].enabled = false
+        XCTAssertEqual(UnreadableInputs.warnings(in: off, folder: ProjectFolder(root: folder)), [])
+    }
+
+    /// A download that failed can leave an error page saved as the image.
+    func testAStillThatIsntAPictureIsSaid() throws {
+        let url = folder.appendingPathComponent("shots/gone.png")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("<html><body>404 Not Found</body></html>".utf8).write(to: url)
+        XCTAssertFalse(UnreadableInputs.canRead(image: url))
+        XCTAssertTrue(UnreadableInputs.warnings(in: project(), folder: ProjectFolder(root: folder)).contains { $0.contains("shots/gone.png") })
     }
 }

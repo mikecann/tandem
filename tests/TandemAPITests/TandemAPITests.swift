@@ -285,6 +285,17 @@ extension MediaRefreshTests {
         replaced.media[0].fingerprint = "clean"
         XCTAssertEqual(ProjectSession.refreshCommands([followed], scannedFrom: project, into: replaced, folder: projectFolder).commands, [])
         XCTAssertEqual(ProjectSession.refreshCommands([probed], scannedFrom: project, into: replaced, folder: projectFolder).commands, [])
+
+        // Replaced in place (`tandem media replace` onto the same name): the
+        // new file's fingerprint stays too.
+        var inPlace = project
+        inPlace.media[0].fingerprint = "processed"
+        inPlace.media[0].duration = t(59)
+        XCTAssertEqual(ProjectSession.refreshCommands([probed], scannedFrom: project, into: inPlace, folder: projectFolder).commands, [])
+        // An edit to something the scan doesn't touch (a role) doesn't stop it.
+        var roled = project
+        roled.media[0].role = .broll
+        XCTAssertEqual(ProjectSession.refreshCommands([probed], scannedFrom: project, into: roled, folder: projectFolder).commands.count, 1)
     }
 }
 

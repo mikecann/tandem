@@ -123,6 +123,15 @@ final class ServiceTests: XCTestCase {
         let single = try h.service.undo(expectedRevision: nil)
         XCTAssertEqual(single.label, "Mike's marker")
         XCTAssertNil(single.stopped)
+
+        // A media scan on top doesn't lead it into an edit of Mike's under it.
+        try h.service.coordinator.apply(EditBatch(label: "Mike's second marker", author: EditAuthor.person, commands: [
+            .addMarker(marker: Marker(id: "mk_mike2", time: t(6), name: "Mike again"))
+        ]))
+        try mediaScan(h, "med_new2")
+        let scanFirst = try h.service.undo(expectedRevision: nil, count: 2)
+        XCTAssertEqual(scanFirst.labels, [EditBatch.mediaScanLabel])
+        XCTAssertTrue(h.service.coordinator.project.markers.contains { $0.id == "mk_mike2" }, "Mike's edit stays")
     }
 
     func testHeadlessUndoSeveralSteps() throws {

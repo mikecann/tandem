@@ -169,10 +169,20 @@ enum RenderPlanner {
             // doesn't fill the frame (a cutout, a PiP, a title, a clip
             // turned down) that's one frame of the footage cut out, under
             // the new shot. A clip that cuts straight to the next one ends
-            // where that one starts.
+            // where that one starts, when that one draws a picture there
+            // (one the loop below leaves out would leave the frame empty).
             var cutTo: [String: Time] = [:]
             let drawn = track.clips
-                .filter { $0.enabled && !$0.isHidden(inFormat: format) && !track.isSwitchedOffRedaction($0) }
+                .filter { clip in
+                    guard clip.enabled, !clip.isHidden(inFormat: format), !track.isSwitchedOffRedaction(clip) else { return false }
+                    switch clip.content {
+                    case .graphic(let graphic): return BuiltInGraphics.renders(graphic.template)
+                    case .media(let mediaID):
+                        guard let item = mediaByID[mediaID], item.kind == .image || item.hasVideo else { return false }
+                        return item.kind != .video || item.undecodableCodecName == nil || assets?.convertedURL(for: item) != nil
+                    case .text, .solid, .adjustment: return true
+                    }
+                }
                 .sorted { $0.start < $1.start }
             for (a, b) in zip(drawn, drawn.dropFirst())
             where abs((a.end - b.start).flicks) <= Time.overlapTolerance.flicks && tails[a.id] == nil && heads[b.id] == nil {
