@@ -18,6 +18,17 @@ final class TimeInputTests: XCTestCase {
         XCTAssertEqual(try ServiceJSON.decodeRequest(FrameRequest.self, from: Data(#"{"time": "01:02.5"}"#.utf8)).time, Time(seconds: 62.5))
     }
 
+    /// Edit commands too: a range in milliseconds would otherwise saturate
+    /// and ripple-delete everything after its start.
+    func testEditCommandsWithTimesFarOutAreBadRequests() throws {
+        let far = #"{"commands": [{"rippleDeleteRange": {"range": {"start": 0, "duration": 1700000000000}}}]}"#
+        XCTAssertThrowsError(try ServiceJSON.decodeRequest(ApplyRequest.self, from: Data(far.utf8)))
+        let near = #"{"commands": [{"rippleDeleteRange": {"range": {"start": 0, "duration": 2}}}]}"#
+        XCTAssertEqual(try ServiceJSON.decodeRequest(ApplyRequest.self, from: Data(near.utf8)).commands.count, 1)
+        // A project file reads them, saturating, so whatever was saved opens.
+        XCTAssertEqual(try JSONDecoder().decode([Time].self, from: Data("[1700000000000]".utf8)), [Time.largest])
+    }
+
     func testTypedTimesTooBigAreNotTimes() {
         XCTAssertNil(TimeText.parse("99999999999999"))
         XCTAssertNil(TimeText.parse("99999999999:00"))

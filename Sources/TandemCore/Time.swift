@@ -90,6 +90,10 @@ public struct Time: Hashable, Comparable, Sendable {
     /// are refused (`ProjectValidator`).
     public static let longestTimeline = Time(seconds: largestRequestedSeconds)
 
+    /// Set to true in a decoder's `userInfo` for an agent's request, whose
+    /// times are refused past `largestRequestedSeconds`.
+    public static let requestKey = CodingUserInfoKey(rawValue: "tandem.request")!
+
     /// The longest time an agent can type or send in a request: about 115
     /// days, far past any video. Beyond it is a mistake (a date in
     /// milliseconds, 1e300), better refused than quietly saturated.
@@ -116,9 +120,12 @@ extension Time: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let seconds = try container.decode(Double.self)
-        // Not a number is refused. Anything finite is read, saturating at
-        // `largestSeconds`, so whatever an edit saved always opens again.
-        guard seconds.isFinite else {
+        // Not a number is refused. In an agent's request (`requestKey`), so
+        // is anything past `largestRequestedSeconds`: a time in milliseconds
+        // or 1e300 is a mistake. A project file reads anything finite,
+        // saturating at `largest`, so whatever an edit saved opens again.
+        let request = decoder.userInfo[Time.requestKey] as? Bool == true
+        guard seconds.isFinite, !request || abs(seconds) <= Time.largestRequestedSeconds else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "\(seconds) isn't a time Tandem can use. Give seconds, like 83.5.")
         }
         self.init(seconds: seconds)

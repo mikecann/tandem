@@ -201,7 +201,7 @@ public enum CommandJSON {
             throw ServiceError(.badRequest, problems.prefix(3).joined(separator: "; "))
         }
         do {
-            return try expand(normalized, path: path).map { try $0.decode(as: EditCommand.self) }
+            return try expand(normalized, path: path).map { try $0.decode(as: EditCommand.self, userInfo: [Time.requestKey: true]) }
         } catch let error as DecodingError {
             let text = DecodingErrorText.describe(error)
             throw ServiceError(.badRequest, path.isEmpty ? text : "\(path).\(text)")

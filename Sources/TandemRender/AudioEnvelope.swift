@@ -44,8 +44,11 @@ enum AudioEnvelope {
         }
         func subdivide(_ range: TimeRange, pieces: Int) {
             guard range.duration > .zero, pieces > 0 else { return }
+            // duration·i/pieces, split so a span of years (a keyframe an
+            // agent put far out) can't overflow: the same flicks otherwise.
+            let (whole, part) = range.duration.flicks.quotientAndRemainder(dividingBy: Int64(pieces))
             for i in 0...pieces {
-                add(range.start + Time(flicks: range.duration.flicks * Int64(i) / Int64(pieces)))
+                add(range.start + Time(flicks: whole * Int64(i) + part * Int64(i) / Int64(pieces)))
             }
         }
 

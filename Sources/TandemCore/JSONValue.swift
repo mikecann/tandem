@@ -63,9 +63,11 @@ public enum JSONValue: Codable, Equatable, Sendable {
     }
 
     /// Decodes this JSON into a `Decodable` type.
-    public func decode<T: Decodable>(as type: T.Type) throws -> T {
+    public func decode<T: Decodable>(as type: T.Type, userInfo: [CodingUserInfoKey: any Sendable] = [:]) throws -> T {
         let data = try JSONEncoder().encode(self)
-        return try JSONDecoder().decode(type, from: data)
+        let decoder = JSONDecoder()
+        decoder.userInfo = userInfo
+        return try decoder.decode(type, from: data)
     }
 }
 
