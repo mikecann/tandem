@@ -209,8 +209,10 @@ final class ExportPipeline: @unchecked Sendable {
             try putInPlace(range: range, loudness: loudness)
             await EncoderLock.shared.release()
         } catch {
-            await EncoderLock.shared.release()
+            // Before the encoder goes to the next export, which may be one
+            // to this name writing the same partial.
             try? FileManager.default.removeItem(at: partial)
+            await EncoderLock.shared.release()
             throw isCancelled ? RenderError.cancelled : error
         }
         report(1, force: true)

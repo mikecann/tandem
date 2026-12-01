@@ -62,9 +62,11 @@ public struct Time: Hashable, Comparable, Sendable {
     public static func += (lhs: inout Time, rhs: Time) { lhs = lhs + rhs }
     public static func -= (lhs: inout Time, rhs: Time) { lhs = lhs - rhs }
 
+    /// Within ±`largest`, which leaves frame maths (rounding, ceilings) room
+    /// to work without overflowing.
     private static func saturated(_ result: (partialValue: Int64, overflow: Bool), towards direction: Int64) -> Time {
-        guard result.overflow else { return Time(flicks: result.partialValue) }
-        return direction > 0 ? largest : -largest
+        if result.overflow { return direction > 0 ? largest : -largest }
+        return Time(flicks: min(max(result.partialValue, -largest.flicks), largest.flicks))
     }
     public static func < (lhs: Time, rhs: Time) -> Bool { lhs.flicks < rhs.flicks }
 
@@ -73,14 +75,20 @@ public struct Time: Hashable, Comparable, Sendable {
         Time(seconds: seconds * factor)
     }
 
-    /// The most samples a time can be from zero.
-    static let largestSamples = Int64.max / flicksPerSample48k
+    /// The most samples a time can be from zero: 1e10 seconds' worth.
+    static let largestSamples: Int64 = 480_000_000_000_000
 
-    /// The furthest from zero a time can be, about 414 years: what fits in
-    /// flicks, on the sample grid so it reads back the same. Times further
-    /// out saturate here rather than trap.
+    /// The furthest from zero a time can be, about 317 years. Times further
+    /// out saturate here rather than trap. It's three quarters of what fits
+    /// in flicks, leaving room for frame maths on top, and on the sample
+    /// grid, so it reads back the same.
     public static let largest = Time(flicks: largestSamples * flicksPerSample48k)
     public static var largestSeconds: Double { largest.seconds }
+
+    /// How far into the timeline anything can be: about 115 days. Edits that
+    /// would put a clip past it (an agent's time in milliseconds, 1e300)
+    /// are refused (`ProjectValidator`).
+    public static let longestTimeline = Time(seconds: largestRequestedSeconds)
 
     /// The longest time an agent can type or send in a request: about 115
     /// days, far past any video. Beyond it is a mistake (a date in

@@ -31,7 +31,7 @@ public enum ProjectRenamer {
         // either meanwhile, then given up with their files.
         let own = try lock(url, named: old)
         defer { own.release() }
-        let theirs = try onlyCase ? nil : lock(target, named: old)
+        let theirs = try onlyCase ? nil : lock(target, named: name)
         defer { theirs?.release() }
         var (project, revision) = try ProjectFile.load(from: url)
 
