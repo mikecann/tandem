@@ -165,7 +165,7 @@ public final class TandemHTTPServer: @unchecked Sendable {
             onRelease()
             return
         }
-        let author = request.headers["x-tandem-author"].flatMap { $0.isEmpty ? nil : $0 } ?? "agent"
+        let author = EditAuthor.given(request.headers["x-tandem-author"]) ?? "agent"
         if name == "watch" && request.method == "GET" {
             service.noteCall("watch", author: author)
             let after = request.headers["last-event-id"].flatMap(Int.init) ?? request.query["after"].flatMap(Int.init)

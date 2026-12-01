@@ -181,6 +181,30 @@ final class CLITests: XCTestCase {
         XCTAssertTrue(missing.stderr.contains("Couldn't read"), missing.stderr)
     }
 
+    func testABlankAuthorIsNoAuthorNotMike() throws {
+        // `export TANDEM_AUTHOR=$X` with X unset, `--author ""` or a body's
+        // `"author": ""`. Old files use an empty author for Mike, so these
+        // edits counted as his and skipped review and both gates.
+        let folder = TempFolder()
+        XCTAssertEqual(try tandem("new", "Blank.tandem", in: folder.url).status, 0)
+        let fromEnvironment = try tandem("apply", #"{"addMarker": {"marker": {"id": "mk_a", "time": 1, "name": "A"}}}"#, in: folder.url, env: ["TANDEM_AUTHOR": ""])
+        XCTAssertEqual(fromEnvironment.status, 0, fromEnvironment.stderr)
+        XCTAssertTrue(fromEnvironment.stdout.contains(" by cli as revision"), fromEnvironment.stdout)
+        let fromFlag = try tandem("apply", #"{"addMarker": {"marker": {"id": "mk_b", "time": 2, "name": "B"}}}"#, "--author", " ", in: folder.url)
+        XCTAssertEqual(fromFlag.status, 0, fromFlag.stderr)
+        XCTAssertTrue(fromFlag.stdout.contains(" by cli as revision"), fromFlag.stdout)
+        let fromBody = try tandem("apply", "-", in: folder.url, stdin: #"{"author": "", "commands": [{"addMarker": {"marker": {"id": "mk_c", "time": 3, "name": "C"}}}]}"#)
+        XCTAssertEqual(fromBody.status, 0, fromBody.stderr)
+        XCTAssertTrue(fromBody.stdout.contains(" by cli as revision"), fromBody.stdout)
+        // and a blank flag doesn't wipe the body's own author
+        let keepsBody = try tandem("apply", "-", "--author", "", in: folder.url, stdin: #"{"author": "claude", "commands": [{"addMarker": {"marker": {"id": "mk_d", "time": 4, "name": "D"}}}]}"#)
+        XCTAssertEqual(keepsBody.status, 0, keepsBody.stderr)
+        XCTAssertTrue(keepsBody.stdout.contains(" by claude as revision"), keepsBody.stdout)
+        // The other ways in: a Swift caller's context and an MCP client's name.
+        XCTAssertEqual(CallContext(author: " ").author, "agent")
+        XCTAssertNil(MCPServer.clientName(.object(["name": .string("  ")])))
+    }
+
     func testHeadlessEditLoop() throws {
         let folder = TempFolder()
         let created = try tandem("new", "Loop.tandem", in: folder.url)

@@ -293,7 +293,8 @@ public final class MCPServer: @unchecked Sendable {
         if case .string(let path)? = arguments["project"] { projectPath = path }
         arguments.removeValue(forKey: "project")
         arguments.removeValue(forKey: "json")
-        let author = options.author ?? options.environment["TANDEM_AUTHOR"] ?? clientName.map(Self.author(fromClient:)) ?? "agent"
+        let author = EditAuthor.given(options.author) ?? EditAuthor.given(options.environment["TANDEM_AUTHOR"])
+            ?? clientName.map(Self.author(fromClient:)) ?? "agent"
         do {
             let body = try JSONEncoder().encode(JSONValue.object(tool.defaults.merging(arguments) { _, given in given }))
             let content: [JSONValue]
@@ -384,8 +385,8 @@ public final class MCPServer: @unchecked Sendable {
     }
 
     static func clientName(_ info: JSONValue?) -> String? {
-        guard case .object(let fields)? = info, case .string(let name)? = fields["name"], !name.isEmpty else { return nil }
-        return name
+        guard case .object(let fields)? = info, case .string(let name)? = fields["name"] else { return nil }
+        return EditAuthor.given(name)
     }
 
     static func meta(_ params: JSONValue) -> [String: JSONValue] {

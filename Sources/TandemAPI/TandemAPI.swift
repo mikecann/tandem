@@ -109,7 +109,8 @@ public struct CallContext: Sendable {
     public var author: String
 
     public init(author: String = "agent") {
-        self.author = author
+        // A blank name would count as Mike's (EditAuthor.isPerson).
+        self.author = EditAuthor.given(author) ?? "agent"
     }
 }
 

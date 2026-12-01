@@ -241,7 +241,7 @@ extension TandemService {
             withCache: request.withCache ?? false,
             dryRun: request.dryRun ?? false,
             label: request.label,
-            author: request.author ?? context.author,
+            author: EditAuthor.given(request.author) ?? context.author,
             fonts: InstalledFonts(sharedLibrary: shared?.root),
             sharedLibrary: shared
         )
