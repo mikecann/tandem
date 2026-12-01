@@ -22,6 +22,12 @@ final class ExportPipeline: @unchecked Sendable {
     /// As given until `run` plans it for the project, then the plan's.
     private(set) var preset: ExportPreset
     let output: URL
+    /// Where the file is written until it's finished: hidden, beside
+    /// `output`. A re-export used to delete the earlier export before
+    /// drawing a frame, and an export killed part way (an agent's command
+    /// timing out) left a broken file under the real name with the old
+    /// snapshot vouching for it.
+    let partial: URL
     let progress: @Sendable (Double) -> Void
     /// How urgently it renders (`Exporter.qos`).
     let qos: DispatchQoS.QoSClass
@@ -55,6 +61,8 @@ final class ExportPipeline: @unchecked Sendable {
         self.context = context
         self.preset = preset
         self.output = output
+        partial = output.deletingLastPathComponent()
+            .appendingPathComponent(".\(output.deletingPathExtension().lastPathComponent).partial-\(UUID().uuidString.prefix(8)).\(output.pathExtension)")
         self.qos = qos
         self.progress = progress
     }
@@ -176,9 +184,10 @@ final class ExportPipeline: @unchecked Sendable {
                     try await encodeSound(built, audio: audioTracks, range: range, gainDB: gainDB, ceiling: ceiling)
                 }
             } catch {
-                try? FileManager.default.removeItem(at: output)
+                try? FileManager.default.removeItem(at: partial)
                 throw isCancelled ? RenderError.cancelled : error
             }
+            try putInPlace()
             try writeSnapshot(range: range, loudness: loudness)
             report(1, force: true)
             return ExportResult(
@@ -199,9 +208,10 @@ final class ExportPipeline: @unchecked Sendable {
             await EncoderLock.shared.release()
         } catch {
             await EncoderLock.shared.release()
-            try? FileManager.default.removeItem(at: output)
+            try? FileManager.default.removeItem(at: partial)
             throw isCancelled ? RenderError.cancelled : error
         }
+        try putInPlace()
         try writeSnapshot(range: range, loudness: loudness)
         report(1, force: true)
         return ExportResult(
@@ -402,7 +412,7 @@ final class ExportPipeline: @unchecked Sendable {
         ceiling: Double?,
         fps: FrameRate
     ) async throws -> Loudness {
-        try? FileManager.default.removeItem(at: output)
+        try? FileManager.default.removeItem(at: partial)
         try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         try throwIfCancelled()
@@ -542,7 +552,7 @@ final class ExportPipeline: @unchecked Sendable {
         case "m4v": fileType = .m4v
         default: fileType = .mp4
         }
-        let writer = try AVAssetWriter(outputURL: output, fileType: fileType)
+        let writer = try AVAssetWriter(outputURL: partial, fileType: fileType)
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: hint)
         videoInput.expectsMediaDataInRealTime = false
         let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
@@ -622,7 +632,7 @@ final class ExportPipeline: @unchecked Sendable {
         gainDB: Double,
         ceiling: Double?
     ) async throws -> Loudness {
-        try? FileManager.default.removeItem(at: output)
+        try? FileManager.default.removeItem(at: partial)
         try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
         try throwIfCancelled()
         let reader = try AVAssetReader(asset: built.composition)
@@ -638,7 +648,7 @@ final class ExportPipeline: @unchecked Sendable {
             guard reader.startReading() else { throw reader.error ?? RenderError.export("couldn't read the mix") }
         }
         let wav = output.pathExtension.lowercased() == "wav"
-        let writer = try AVAssetWriter(outputURL: output, fileType: wav ? .wav : .m4a)
+        let writer = try AVAssetWriter(outputURL: partial, fileType: wav ? .wav : .m4a)
         let settings: [String: Any] = wav ? [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: AudioBuffers.sampleRate,
@@ -690,6 +700,16 @@ final class ExportPipeline: @unchecked Sendable {
         await writer.finishWriting()
         if writer.status != .completed { throw writer.error ?? RenderError.export("couldn't finish the file") }
         return master.loudness
+    }
+
+    /// Puts the finished file at `output` in one step, replacing an
+    /// earlier export of that name only now there's a new one.
+    private func putInPlace() throws {
+        guard rename(partial.path, output.path) == 0 else {
+            let reason = String(cString: strerror(errno))
+            try? FileManager.default.removeItem(at: partial)
+            throw RenderError.export("couldn't put the export at \(output.lastPathComponent): \(reason)")
+        }
     }
 
     // MARK: - Snapshot

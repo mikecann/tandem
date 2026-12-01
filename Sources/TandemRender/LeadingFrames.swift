@@ -63,12 +63,16 @@ struct LeadingFrameMap: Equatable {
             var header = 8
             if size == 1 {
                 guard position + 16 <= data.endIndex else { break }
-                size = Int(data.readUInt64(at: position + 8))
+                // A corrupt 64-bit size (up to 2^64) would trap converting
+                // to Int or adding to the position.
+                let large = data.readUInt64(at: position + 8)
+                guard large <= UInt64(data.endIndex - position) else { break }
+                size = Int(large)
                 header = 16
             } else if size == 0 {
                 size = data.endIndex - position
             }
-            guard size >= header, position + size <= data.endIndex else { break }
+            guard size >= header, size <= data.endIndex - position else { break }
             result.append(Box(type: type, body: data[(position + header)..<(position + size)]))
             position += size
         }
@@ -100,6 +104,9 @@ struct LeadingFrameMap: Equatable {
                 try? handle.seek(toOffset: position + headerSize)
                 return try? handle.read(upToCount: Int(size - headerSize))
             }
+            // A box running past the end ends the walk, as stepping past it
+            // would; a corrupt size near 2^64 would overflow the position.
+            guard size <= end - position else { return nil }
             position += size
         }
         return nil
@@ -121,6 +128,9 @@ struct LeadingFrameMap: Equatable {
         }
         return nil
     }
+
+    /// More samples than any real file has: 46 hours at 60 fps.
+    static let maximumSamples = 10_000_000
 
     static func parseVideoTrack(trak: [Box], mdia: [Box], movieTimescale: UInt32) -> LeadingFrameMap? {
         guard let mdhd = mdia.first(where: { $0.type == "mdhd" }),
@@ -150,6 +160,9 @@ struct LeadingFrameMap: Equatable {
             guard at + 8 <= stts.endIndex else { return nil }
             let count = Int(stts.readUInt32(at: at))
             let delta = Int64(stts.readUInt32(at: at + 4))
+            // Each entry can claim 4 billion samples; a corrupt one would
+            // fill memory.
+            guard count <= maximumSamples - decode.count else { return nil }
             for _ in 0..<count {
                 decode.append(clock)
                 clock += delta
@@ -164,6 +177,7 @@ struct LeadingFrameMap: Equatable {
             guard at + 8 <= ctts.endIndex else { return nil }
             let count = Int(ctts.readUInt32(at: at))
             let offset = Int64(Int32(bitPattern: ctts.readUInt32(at: at + 4)))
+            guard count <= decode.count - offsets.count else { return nil }
             offsets.append(contentsOf: repeatElement(offset, count: count))
         }
         guard offsets.count == decode.count, !decode.isEmpty else { return nil }
@@ -201,7 +215,9 @@ struct LeadingFrameMap: Equatable {
             if used > 1 { return nil }
         }
         func seconds(_ sample: Int) -> Double {
-            Double(decode[sample] + offsets[sample] - mediaStart) / timescale + delay
+            // In Double: a corrupt edit list's media time near Int64.min
+            // would overflow the sum.
+            (Double(decode[sample]) + Double(offsets[sample]) - Double(mediaStart)) / timescale + delay
         }
 
         var windows: [TimeRange] = []
@@ -215,6 +231,8 @@ struct LeadingFrameMap: Equatable {
                     if t < earliest { earliest = t }
                 }
             }
+            // Times from corrupt tables can be past anything a timeline holds.
+            guard abs(keyTime) <= Time.largestSeconds, abs(earliest) <= Time.largestSeconds else { return nil }
             if earliest < keyTime {
                 windows.append(TimeRange(start: Time(seconds: earliest), end: Time(seconds: keyTime)))
             }

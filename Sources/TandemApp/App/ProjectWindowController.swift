@@ -153,7 +153,9 @@ final class ProjectWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     /// True while the archive sheet is up (or archiving): quitting would
     /// cut it off.
-    var isArchiving: Bool { archiveSheet != nil }
+    /// An archive is copying, not just its sheet open on the dry run (an
+    /// open sheet kept restart.sh from quitting Tandem).
+    var isArchiving: Bool { archiveSheet?.model.isRunning == true }
 
     /// Opens the archive sheet (see `ArchiveSheet.swift`).
     @objc func archiveProject(_ sender: Any?) {
@@ -272,8 +274,9 @@ final class ProjectWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        // A held Z can't be released while another window has the keys.
+        // A held Z (or K) can't be released while another window has the keys.
         model.zoomKeyHeld = false
+        router.releaseHolds()
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {

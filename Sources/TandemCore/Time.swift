@@ -66,8 +66,24 @@ public struct Time: Hashable, Comparable, Sendable {
         Time(seconds: seconds * factor)
     }
 
+    /// The furthest from zero a time can be: about 31 years. Far past any
+    /// video, and small enough that adding a few such times can't overflow.
+    public static let largestSeconds = 1e9
+
+    /// A time from seconds that came from outside (an agent's JSON or
+    /// text), or nil when it isn't one Tandem can hold: not a number, or
+    /// beyond `largestSeconds` (a date in milliseconds, 1e300).
+    public init?(checkedSeconds seconds: Double) {
+        guard seconds.isFinite, abs(seconds) <= Time.largestSeconds else { return nil }
+        self.init(seconds: seconds)
+    }
+
     static func snapToSampleGrid(seconds: Double) -> Int64 {
-        let samples = (seconds * 48_000).rounded()
+        // Saturates rather than traps: an agent's 1e300 or "inf" reaching
+        // here would otherwise crash the app serving it. Not a number is 0.
+        guard !seconds.isNaN else { return 0 }
+        let clamped = min(max(seconds, -largestSeconds), largestSeconds)
+        let samples = (clamped * 48_000).rounded()
         return Int64(samples) * flicksPerSample48k
     }
 }
@@ -76,7 +92,10 @@ extension Time: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let seconds = try container.decode(Double.self)
-        self.init(seconds: seconds)
+        guard let time = Time(checkedSeconds: seconds) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "\(seconds) isn't a time Tandem can use. Give seconds, like 83.5.")
+        }
+        self = time
     }
 
     public func encode(to encoder: Encoder) throws {

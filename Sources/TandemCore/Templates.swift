@@ -154,7 +154,8 @@ extension Template {
     /// Replaces `{{key}}` in every text clip, and in a graphic's text
     /// props, with `values`, falling back to each field's default.
     func filled(with values: [String: String]) -> [TemplateClip] {
-        var lookup = Dictionary(uniqueKeysWithValues: fields.map { ($0.key, $0.defaultValue) })
+        // An agent's template can name a field twice; the first one counts.
+        var lookup = Dictionary(fields.map { ($0.key, $0.defaultValue) }, uniquingKeysWith: { first, _ in first })
         for (key, value) in values { lookup[key] = value }
         func fill(_ text: String) -> String {
             lookup.reduce(text) { $0.replacingOccurrences(of: "{{\($1.key)}}", with: $1.value) }

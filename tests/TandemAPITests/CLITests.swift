@@ -66,6 +66,17 @@ final class CLITests: XCTestCase {
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: Self.binary.path), "tandem isn't built at \(Self.binary.path)")
     }
 
+    func testAnOptionsValueCantBeTheNextOption() throws {
+        // `--key --dry-run` took "--dry-run" as the key and edited for real.
+        let folder = TempFolder()
+        let swallowed = try tandem("apply", "batch.json", "--key", "--dry-run", in: folder.url)
+        XCTAssertEqual(swallowed.status, 2, swallowed.stderr)
+        XCTAssertTrue(swallowed.stderr.contains("--key needs a value"), swallowed.stderr)
+        let notANumber = try tandem("wait", "--timeout", "nan", in: folder.url)
+        XCTAssertEqual(notANumber.status, 2, notANumber.stderr)
+        XCTAssertTrue(notANumber.stderr.contains("--timeout needs a number"), notANumber.stderr)
+    }
+
     func testHelpVersionAndUsageErrors() throws {
         let folder = TempFolder()
         let version = try tandem("--version", in: folder.url)

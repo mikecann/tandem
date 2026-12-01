@@ -101,8 +101,17 @@ final class KeyboardRouter {
         return responder is NSTextField
     }
 
+    /// Forgets keys held down when the window loses the keyboard: their
+    /// key-ups go to another app, so K would stay held and J and L would
+    /// step frames instead of shuttling until K was tapped again.
+    func releaseHolds() {
+        holdingK = false
+    }
+
     /// Returns true when the event was used.
     private func handle(_ event: NSEvent) -> Bool {
+        // K let go while a sheet or a text field has the keys is still let go.
+        if event.type == .keyUp, event.charactersIgnoringModifiers?.lowercased() == "k" { holdingK = false }
         guard let window, event.window === window, window.attachedSheet == nil, !isEditingText, !isBlocked() else {
             return false
         }

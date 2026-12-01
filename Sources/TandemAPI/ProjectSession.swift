@@ -571,7 +571,14 @@ final class LockHandle: @unchecked Sendable {
             return .replaced
         }
         let handle = LockHandle(url: url, fd: fd, lock: lock)
-        try handle.write(lock)
+        do {
+            try handle.write(lock)
+        } catch {
+            // Nothing else closes the descriptor, so its lock would be held
+            // until the process quits.
+            handle.release()
+            throw error
+        }
         return .acquired(handle)
     }
 
