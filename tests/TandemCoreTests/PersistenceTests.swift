@@ -50,7 +50,8 @@ final class PersistenceTests: XCTestCase {
         let ahead = ISO8601DateFormatter.backupStamp.string(from: Date().addingTimeInterval(3 * 3600))
         try ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 0, project: project)).write(to: backups.appendingPathComponent("Video \(ahead).tandem"))
         try ProjectFile.save(project, revision: 2, to: url)
-        XCTAssertEqual(try backupNames().count, 2, "no backup was taken while the newest stamp read as ahead: \(try backupNames())")
+        let names = try backupNames()
+        XCTAssertEqual(names.count, 2, "no backup was taken while the newest stamp read as ahead: \(names)")
     }
 
     // MARK: - Journal
