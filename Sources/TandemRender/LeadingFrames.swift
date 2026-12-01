@@ -182,11 +182,17 @@ struct LeadingFrameMap: Equatable {
         }
         guard offsets.count == decode.count, !decode.isEmpty else { return nil }
         let syncCount = Int(stss.readUInt32(at: stss.startIndex + 4))
+        guard syncCount <= decode.count else { return nil }
         var syncs: [Int] = []
         for i in 0..<syncCount {
             let at = stss.startIndex + 8 + i * 4
             guard at + 4 <= stss.endIndex else { return nil }
-            syncs.append(Int(stss.readUInt32(at: at)) - 1)
+            let sync = Int(stss.readUInt32(at: at)) - 1
+            // Keyframes are listed in order. A corrupt list that jumps back
+            // and forth would have the scan below cover the file again and
+            // again.
+            if let last = syncs.last, sync <= last { return nil }
+            syncs.append(sync)
         }
 
         // The edit list maps media time onto the track's timeline: an empty

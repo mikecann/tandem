@@ -98,9 +98,13 @@ public enum ProjectFile {
         // Stamps are local time, so after the clocks go back or the Mac
         // moves west the newest can read as hours ahead. Spacing goes by the
         // newest that isn't, or no backups would be taken until then.
-        let taken = backups(of: url).compactMap { backupDate($0.lastPathComponent, of: name) }.filter { $0 <= now }
-        if keep == nil, let date = taken.max(), now.timeIntervalSince(date) < BackupPolicy.minimumSpacing {
-            return
+        if keep == nil {
+            let stamps = backups(of: url)
+            var newest = stamps.last.flatMap { backupDate($0.lastPathComponent, of: name) }
+            if let date = newest, date > now {
+                newest = stamps.compactMap { backupDate($0.lastPathComponent, of: name) }.filter { $0 <= now }.max()
+            }
+            if let date = newest, now.timeIntervalSince(date) < BackupPolicy.minimumSpacing { return }
         }
         let stamp = ISO8601DateFormatter.backupStamp.string(from: now)
         let target = folder.appendingPathComponent("\(name) \(stamp).\(fileExtension)")

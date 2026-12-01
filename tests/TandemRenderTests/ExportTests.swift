@@ -429,7 +429,7 @@ final class ExportTests: XCTestCase {
             XCTAssertEqual(error as? RenderError, .cancelled)
         }
         XCTAssertEqual(try? Data(contentsOf: out), before, "cancelling a re-export waiting for the encoder lost the earlier export")
-        let leftovers = try FileManager.default.contentsOfDirectory(atPath: media.folder.path).filter { $0.contains(".partial-") }
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: media.folder.path).filter { $0.contains(".partial") }
         XCTAssertEqual(leftovers, [], "the unfinished file is cleaned up")
 
         // Finished, it replaces the earlier one.

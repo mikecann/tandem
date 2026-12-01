@@ -66,9 +66,10 @@ public struct Time: Hashable, Comparable, Sendable {
         Time(seconds: seconds * factor)
     }
 
-    /// The furthest from zero a time can be: about 31 years. Far past any
-    /// video, and small enough that adding a few such times can't overflow.
-    public static let largestSeconds = 1e9
+    /// The furthest from zero a time can be: about 115 days. Far past any
+    /// video, and small enough that adding up a thousand such times (an
+    /// agent's batch of moves) can't overflow.
+    public static let largestSeconds = 1e7
 
     /// A time from seconds that came from outside (an agent's JSON or
     /// text), or nil when it isn't one Tandem can hold: not a number, or

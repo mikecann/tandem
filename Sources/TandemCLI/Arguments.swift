@@ -35,10 +35,10 @@ struct Arguments {
             index += 1
             guard index < arguments.count else { throw UsageError(message: "--\(name) needs a value.") }
             // `--key --dry-run` would take "--dry-run" as the key and edit
-            // for real.
+            // for real. A value that really starts with "--" can be given
+            // as --name=value.
             let next = arguments[index]
-            if next.hasPrefix("--"), let option = next.dropFirst(2).split(separator: "=", maxSplits: 1).first,
-               valueOptions.contains(String(option)) || flagOptions.contains(String(option)) {
+            if next.hasPrefix("--") || (next.hasPrefix("-") && shortOptions[String(next.dropFirst())] != nil) {
                 throw UsageError(message: "--\(name) needs a value before \(next).")
             }
             return next

@@ -14,6 +14,7 @@ final class TimeInputTests: XCTestCase {
             XCTAssertThrowsError(try ServiceJSON.decodeRequest(HandbackNote.self, from: Data(json.utf8)), json)
         }
         XCTAssertThrowsError(try ServiceJSON.decodeRequest(FramesRequest.self, from: Data(#"{"times": [1, 1e300]}"#.utf8)))
+        XCTAssertThrowsError(try ServiceJSON.decodeRequest(TightenRequest.self, from: Data(#"{"protect": [1, "nan"]}"#.utf8)))
         XCTAssertEqual(try ServiceJSON.decodeRequest(FrameRequest.self, from: Data(#"{"time": "01:02.5"}"#.utf8)).time, Time(seconds: 62.5))
     }
 

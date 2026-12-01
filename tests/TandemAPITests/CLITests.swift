@@ -72,6 +72,10 @@ final class CLITests: XCTestCase {
         let swallowed = try tandem("apply", "batch.json", "--key", "--dry-run", in: folder.url)
         XCTAssertEqual(swallowed.status, 2, swallowed.stderr)
         XCTAssertTrue(swallowed.stderr.contains("--key needs a value"), swallowed.stderr)
+        for next in ["-h", "--dryrun", "--"] {
+            let refused = try tandem("apply", "batch.json", "--key", next, in: folder.url)
+            XCTAssertEqual(refused.status, 2, "--key \(next): \(refused.stderr)")
+        }
         let notANumber = try tandem("wait", "--timeout", "nan", in: folder.url)
         XCTAssertEqual(notANumber.status, 2, notANumber.stderr)
         XCTAssertTrue(notANumber.stderr.contains("--timeout needs a number"), notANumber.stderr)

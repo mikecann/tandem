@@ -23,10 +23,11 @@ final class ExportPipeline: @unchecked Sendable {
     private(set) var preset: ExportPreset
     let output: URL
     /// Where the file is written until it's finished: hidden, beside
-    /// `output`. A re-export used to delete the earlier export before
-    /// drawing a frame, and an export killed part way (an agent's command
-    /// timing out) left a broken file under the real name with the old
-    /// snapshot vouching for it.
+    /// `output` (`RenderOutputs.partial`). A re-export used to delete the
+    /// earlier export before drawing a frame, and an export killed part way
+    /// (an agent's command timing out) left a broken file under the real
+    /// name with the old snapshot vouching for it. One a killed export left
+    /// is replaced by the next export of that name.
     let partial: URL
     let progress: @Sendable (Double) -> Void
     /// How urgently it renders (`Exporter.qos`).
@@ -61,8 +62,7 @@ final class ExportPipeline: @unchecked Sendable {
         self.context = context
         self.preset = preset
         self.output = output
-        partial = output.deletingLastPathComponent()
-            .appendingPathComponent(".\(output.deletingPathExtension().lastPathComponent).partial-\(UUID().uuidString.prefix(8)).\(output.pathExtension)")
+        partial = RenderOutputs.partial(for: output)
         self.qos = qos
         self.progress = progress
     }
@@ -187,8 +187,7 @@ final class ExportPipeline: @unchecked Sendable {
                 try? FileManager.default.removeItem(at: partial)
                 throw isCancelled ? RenderError.cancelled : error
             }
-            try putInPlace()
-            try writeSnapshot(range: range, loudness: loudness)
+            try putInPlace(range: range, loudness: loudness)
             report(1, force: true)
             return ExportResult(
                 path: output.path,
@@ -211,8 +210,7 @@ final class ExportPipeline: @unchecked Sendable {
             try? FileManager.default.removeItem(at: partial)
             throw isCancelled ? RenderError.cancelled : error
         }
-        try putInPlace()
-        try writeSnapshot(range: range, loudness: loudness)
+        try putInPlace(range: range, loudness: loudness)
         report(1, force: true)
         return ExportResult(
             path: output.path,
@@ -702,13 +700,29 @@ final class ExportPipeline: @unchecked Sendable {
         return master.loudness
     }
 
-    /// Puts the finished file at `output` in one step, replacing an
-    /// earlier export of that name only now there's a new one.
-    private func putInPlace() throws {
-        guard rename(partial.path, output.path) == 0 else {
-            let reason = String(cString: strerror(errno))
+    /// Puts the finished file and its snapshot at `output`, replacing an
+    /// earlier export of that name only now there's a new one. The snapshot
+    /// is written first, hidden, so a disk that fills up can't leave the new
+    /// film beside the old snapshot; a cancel that came while the file was
+    /// being finished keeps the earlier export.
+    private func putInPlace(range: TimeRange, loudness: Loudness) throws {
+        let snapshot = URL(fileURLWithPath: output.path + ".\(ProjectFile.fileExtension)")
+        let stagedSnapshot = output.deletingLastPathComponent().appendingPathComponent(".\(snapshot.lastPathComponent).partial")
+        do {
+            try throwIfCancelled()
+            try snapshotData(range: range, loudness: loudness).write(to: stagedSnapshot)
+            guard rename(partial.path, output.path) == 0 else {
+                throw RenderError.export("couldn't put the export at \(output.lastPathComponent): \(String(cString: strerror(errno)))")
+            }
+        } catch {
             try? FileManager.default.removeItem(at: partial)
-            throw RenderError.export("couldn't put the export at \(output.lastPathComponent): \(reason)")
+            try? FileManager.default.removeItem(at: stagedSnapshot)
+            throw error
+        }
+        guard rename(stagedSnapshot.path, snapshot.path) == 0 else {
+            let reason = String(cString: strerror(errno))
+            try? FileManager.default.removeItem(at: stagedSnapshot)
+            throw RenderError.export("couldn't write \(snapshot.lastPathComponent): \(reason)")
         }
     }
 
@@ -716,7 +730,7 @@ final class ExportPipeline: @unchecked Sendable {
 
     /// The project as rendered, beside the output (`<output>.tandem`), with
     /// media paths made absolute so it opens from anywhere.
-    private func writeSnapshot(range: TimeRange, loudness: Loudness) throws {
+    private func snapshotData(range: TimeRange, loudness: Loudness) throws -> Data {
         var project = context.project
         for i in project.media.indices {
             project.media[i].path = context.folder.url(for: project.media[i]).path
@@ -736,14 +750,30 @@ final class ExportPipeline: @unchecked Sendable {
             var revision: Int
             var project: Project
         }
-        let data = try ProjectFile.encoder().encode(Snapshot(revision: 0, project: project))
-        try data.write(to: URL(fileURLWithPath: output.path + ".tandem"), options: .atomic)
+        return try ProjectFile.encoder().encode(Snapshot(revision: 0, project: project))
     }
 }
 
 /// Files a render (an export, a review clip, a frame, a screenshot) must
 /// never write over.
 public enum RenderOutputs {
+    /// Where an export is written until it's finished: hidden, beside the
+    /// output, `.<name>.partial.<extension>`.
+    public static func partial(for output: URL) -> URL {
+        output.deletingLastPathComponent()
+            .appendingPathComponent(".\(output.deletingPathExtension().lastPathComponent).partial.\(output.pathExtension)")
+    }
+
+    /// The output an unfinished export's file name (`partial(for:)`) is
+    /// for, or nil for any other name: so a name being exported to counts
+    /// as taken.
+    public static func output(ofPartial name: String) -> String? {
+        guard name.hasPrefix("."), let marker = name.range(of: ".partial.", options: .backwards) else { return nil }
+        let stem = name[name.index(after: name.startIndex)..<marker.lowerBound]
+        guard !stem.isEmpty else { return nil }
+        return String(stem) + "." + String(name[marker.upperBound...])
+    }
+
     /// Why writing `output` would destroy work, or nil when it wouldn't: it
     /// is a Tandem project (this one or any other), or a file this project
     /// plays. Paths are compared after resolving links, which also brings a

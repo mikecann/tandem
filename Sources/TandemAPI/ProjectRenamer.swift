@@ -18,14 +18,23 @@ public enum ProjectRenamer {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if let problem = problem(with: name) { throw ServiceError(.badRequest, problem) }
         let old = url.deletingPathExtension().lastPathComponent
-        // Held by any process, this one included: `liveLock` leaves out our
-        // own, but the app's project list can offer Rename for a project
-        // the app has open (its windows minimised), and renaming it would
-        // move the file out from under the open session and delete its lock.
-        if LockHandle.isHeld(ProjectSession.lockURL(for: url)) {
+        // The project's lock, held while it moves, so nothing opens it
+        // meanwhile. Taking it fails when any process has it open, this one
+        // included: the app's project list offers Rename for a project the
+        // app has open (its windows minimised), and renaming that moved the
+        // file out from under the open session and deleted its lock.
+        let lockURL = ProjectSession.lockURL(for: url)
+        try FileManager.default.createDirectory(at: lockURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let held: LockHandle
+        switch try LockHandle.acquire(lockURL, lock: ProjectSession.Lock(pid: getpid(), owner: .cli, started: Date())) {
+        case .acquired(let handle):
+            held = handle
+        case .held, .replaced:
             let owner = ProjectSession.readLock(for: url)?.owner == .cli ? "another tandem command" : "the Tandem app"
             throw ServiceError(.locked, "\(old) is open in \(owner), so it can't be renamed now. Close it there first.")
         }
+        // Gives the lock up and removes its file, which went by the old name.
+        defer { held.release() }
         let target = url.deletingLastPathComponent().appendingPathComponent("\(name).\(ProjectFile.fileExtension)")
         let fileManager = FileManager.default
         let onlyCase = target.path.lowercased() == url.path.lowercased()
@@ -49,8 +58,6 @@ public enum ProjectRenamer {
                 let stamp = backup.deletingPathExtension().lastPathComponent.dropFirst(old.count)
                 try? move(backup, to: backup.deletingLastPathComponent().appendingPathComponent("\(name)\(stamp).\(ProjectFile.fileExtension)"))
             }
-            // Nothing holds it (checked above), so a lock file left is stale.
-            try? fileManager.removeItem(at: ProjectSession.lockURL(for: url))
         }
         if project.name != name {
             project.name = name

@@ -88,7 +88,10 @@ extension KeyedDecodingContainer {
         var times: [Time] = []
         while !list.isAtEnd {
             if let seconds = try? list.decode(Double.self) {
-                times.append(Time(seconds: seconds))
+                guard let time = Time(checkedSeconds: seconds) else {
+                    throw DecodingError.dataCorruptedError(in: list, debugDescription: "\(seconds) isn't a time Tandem can use. Give seconds, like 83.5.")
+                }
+                times.append(time)
                 continue
             }
             let text = try list.decode(String.self)

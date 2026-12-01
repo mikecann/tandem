@@ -19,6 +19,17 @@ final class LeadingFrameParserTests: XCTestCase {
         XCTAssertEqual(LeadingFrameMap.boxes(in: free + box64("moov", size: .max)).map(\.type), ["free"])
     }
 
+    /// An export's unfinished file, and the name it's for (which counts as
+    /// taken while it runs).
+    func testUnfinishedExportsAreHiddenBesideTheirName() {
+        let output = URL(fileURLWithPath: "/v/exports/Video r41.mp4")
+        let partial = RenderOutputs.partial(for: output)
+        XCTAssertEqual(partial.path, "/v/exports/.Video r41.partial.mp4")
+        XCTAssertEqual(RenderOutputs.output(ofPartial: partial.lastPathComponent), "Video r41.mp4")
+        XCTAssertNil(RenderOutputs.output(ofPartial: "Video r41.mp4"))
+        XCTAssertNil(RenderOutputs.output(ofPartial: ".DS_Store"))
+    }
+
     func testAFileWhoseBoxRunsPastTheEndHasNoMap() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("leading-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
