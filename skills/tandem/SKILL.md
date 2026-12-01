@@ -1301,6 +1301,7 @@ and the upload batch.
   `tandem short` left his face at the left edge ("why is my face not centre
   on these shorts?"). Set each full-frame camera clip's position x to
   0.5 + (0.5 - faceX) x scale: 0.832 and 0.784 at scale 3.16.
+- **Measure his face per take, and move captions off it when he's full frame** (Sammy Cam Shorts, 1 Dec 2026). The 39.5% nose figure below didn't hold for the Sammy Cam studio take: Vision measured 48%, and x 0.832 put his face at the right edge. Render a frame and measure (`/usr/bin/swift` Vision face rectangles) before setting x. Captions at y 0.47 sit under the window but land on his mouth at full-frame scale 3.16: put them at 0.47 only while B-roll is up and about 0.73 (his chest) while he's full frame, hook titles at about 0.60. A splice Short (intro from one part, payoff from later) is scripted end to end in `sammy-cam/.work/shorts/` (cut, layout with letterboxed text shots over a blurred backdrop, face tracking for phone takes, captions, bed). The undo stack only holds about 20 edits, so fix a bad splice edge with a rippled `trim` rather than undoing back past the cut.
 - **Lay one music bed under each Short.** The long video's music track is
   locked, so it doesn't follow the cuts that stitch a Short together, and a
   section card's +14 dB swell landed mid-Short: "The music gets turned up
