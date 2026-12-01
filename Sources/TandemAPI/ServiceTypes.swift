@@ -995,6 +995,9 @@ public struct UndoResult: Codable, Sendable {
     /// redone.
     public var labels: [String]?
     public var authors: [String]?
+    /// Why it stopped short of `count`: at an edit someone else made,
+    /// which it leaves alone.
+    public var stopped: String?
 }
 
 public struct HistoryRequest: ServiceCall {

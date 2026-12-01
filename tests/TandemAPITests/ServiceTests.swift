@@ -100,6 +100,31 @@ final class ServiceTests: XCTestCase {
         assertServiceError(.badRequest) { _ = try h.service.undo(expectedRevision: nil, count: 0) }
     }
 
+    /// An agent backing out several of its edits stops at one Mike made in
+    /// between, rather than undoing his with them (recorded as his own
+    /// undo). Tandem's media scans don't stop it.
+    func testUndoSeveralStepsStopsAtSomeoneElsesEdit() throws {
+        let h = try ServiceHarness()
+        defer { h.close() }
+        try h.apply(.blade(at: t(10)), label: "Cut")
+        try h.service.coordinator.apply(EditBatch(label: "Mike's marker", author: EditAuthor.person, commands: [
+            .addMarker(marker: Marker(id: "mk_mike", time: t(5), name: "Mike"))
+        ]))
+        try mediaScan(h, "med_new1")
+        try h.apply(.blade(at: t(20)), label: "Second cut")
+        let undone = try h.service.undo(expectedRevision: 5, count: 3)
+        XCTAssertEqual(undone.labels, ["Second cut", EditBatch.mediaScanLabel])
+        XCTAssertEqual(undone.count, 2)
+        XCTAssertTrue(h.service.coordinator.project.markers.contains { $0.id == "mk_mike" }, "Mike's edit stays")
+        XCTAssertEqual(h.service.coordinator.undoLabel, "Mike's marker")
+        XCTAssertTrue(undone.readableText.contains("Stopped at an edit by user"), undone.readableText)
+
+        // Asked for one step, it's whatever is on top, as before.
+        let single = try h.service.undo(expectedRevision: nil)
+        XCTAssertEqual(single.label, "Mike's marker")
+        XCTAssertNil(single.stopped)
+    }
+
     func testHeadlessUndoSeveralSteps() throws {
         let folder = TempFolder()
         let url = try APIFixture.write(to: folder.url)

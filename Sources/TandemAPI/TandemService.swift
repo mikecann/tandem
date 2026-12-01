@@ -851,7 +851,10 @@ public final class TandemService: @unchecked Sendable {
 
     /// Undoes or redoes `count` steps under one lock, so an agent backing
     /// out several of its edits doesn't have to chase the revision each
-    /// step makes. Stops early, without failing, when it runs out.
+    /// step makes. Stops early, without failing, when it runs out, or at a
+    /// step someone else made: Mike nudging a clip between an agent's edits
+    /// would otherwise be undone with them, and recorded as his own undo.
+    /// Tandem's own media scans don't stop it.
     private func steps(_ kind: ServiceEvent.Kind, expectedRevision: Int?, count: Int?) throws -> UndoResult {
         let count = count ?? 1
         guard count >= 1 else { throw ServiceError(.badRequest, "`count` must be 1 or more.") }
@@ -864,29 +867,60 @@ public final class TandemService: @unchecked Sendable {
             throw ServiceError.wrap(EditError.staleRevision(expected: expected, actual: revision))
         }
         var done: [UndoResult] = []
-        while done.count < count {
+        var whose: String?
+        var stopped: String?
+        steps: while done.count < count {
             do {
-                done.append(try step(kind))
+                var allowed: ((String) -> Bool)?
+                if let run = whose {
+                    allowed = { author in author == EditAuthor.system || Self.sameAuthor(author, run) }
+                }
+                switch try step(kind, allowing: allowed) {
+                case .done(let next):
+                    done.append(next)
+                    if whose == nil, next.author != EditAuthor.system { whose = next.author }
+                case .refused(let other):
+                    stopped = "Stopped at an edit by \(other), which it leaves alone."
+                    break steps
+                }
             } catch let error as ServiceError where !done.isEmpty && (error.code == "nothingToUndo" || error.code == "nothingToRedo") {
                 break
             }
         }
-        var result = done[done.count - 1]
+        guard var result = done.last else {
+            throw ServiceError(kind == .undo ? .nothingToUndo : .nothingToRedo, "Nothing to \(kind == .undo ? "undo" : "redo").", revision: revision)
+        }
         result.count = done.count
         result.labels = done.map(\.label)
         result.authors = done.map(\.author)
+        result.stopped = stopped
         return result
     }
 
-    private func step(_ kind: ServiceEvent.Kind) throws -> UndoResult {
+    /// Old files and journals credit Mike as "" as well as "user".
+    static func sameAuthor(_ a: String, _ b: String) -> Bool {
+        a == b || (EditAuthor.isPerson(a) && EditAuthor.isPerson(b))
+    }
+
+    private enum Step {
+        case done(UndoResult)
+        /// The step on top was made by someone `allowing` refused; nothing
+        /// was undone.
+        case refused(author: String)
+    }
+
+    /// One undo or redo, unless `allowed` refuses whoever made it.
+    private func step(_ kind: ServiceEvent.Kind, allowing allowed: ((String) -> Bool)? = nil) throws -> Step {
         let (current, revision) = coordinator.snapshot()
         let action = kind == .undo ? "undo" : "redo"
-        if let result = kind == .undo ? coordinator.undo() : coordinator.redo() {
+        let accept = allowed ?? { _ in true }
+        if let result = kind == .undo ? coordinator.undo(onlyIf: accept) : coordinator.redo(onlyIf: accept) {
             // The coordinator labels the step "Undo <label>"; report the edit's own label.
             let prefix = kind == .undo ? "Undo " : "Redo "
             let label = result.label.hasPrefix(prefix) ? String(result.label.dropFirst(prefix.count)) : result.label
-            return UndoResult(action: action, revision: result.revision, label: label, author: result.author)
+            return .done(UndoResult(action: action, revision: result.revision, label: label, author: result.author))
         }
+        if let onTop = kind == .undo ? coordinator.undoAuthor : coordinator.redoAuthor, !accept(onTop) { return .refused(author: onTop) }
         // Nothing in memory: fall back to the history of headless edits,
         // which is only used while the project hasn't moved on since.
         let entry = kind == .undo ? history.peekUndo(at: revision) : history.peekRedo(at: revision)
@@ -895,6 +929,7 @@ public final class TandemService: @unchecked Sendable {
                 ? ServiceError(.nothingToUndo, "Nothing to undo.", revision: revision)
                 : ServiceError(.nothingToRedo, "Nothing to redo.", revision: revision)
         }
+        if !accept(entry.author) { return .refused(author: entry.author) }
         stateLock.lock()
         pendingRestore = (kind, entry.label, entry.author)
         stateLock.unlock()
@@ -906,7 +941,7 @@ public final class TandemService: @unchecked Sendable {
             history.didRedo(at: revision, replaced: current, newRevision: newRevision)
             session.review.redid(label: entry.label, author: entry.author, revision: newRevision, before: current, after: entry.project)
         }
-        return UndoResult(action: action, revision: newRevision, label: entry.label, author: entry.author)
+        return .done(UndoResult(action: action, revision: newRevision, label: entry.label, author: entry.author))
     }
 
     // MARK: - history and validate
