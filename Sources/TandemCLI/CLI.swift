@@ -877,8 +877,8 @@ struct CLI {
     /// A sync delay: seconds (0.08 or 0.08s), or milliseconds (80ms).
     static func syncDelay(_ text: String) throws -> Time {
         let value = text.trimmingCharacters(in: .whitespaces).lowercased()
-        if value.hasSuffix("ms"), let ms = Double(value.dropLast(2)) { return Time(seconds: ms / 1000) }
-        if let seconds = Double(value.hasSuffix("s") ? String(value.dropLast()) : value) { return Time(seconds: seconds) }
+        if value.hasSuffix("ms"), let ms = Double(value.dropLast(2)), let delay = Time(checkedSeconds: ms / 1000) { return delay }
+        if let seconds = Double(value.hasSuffix("s") ? String(value.dropLast()) : value), let delay = Time(checkedSeconds: seconds) { return delay }
         throw UsageError(message: "\(text) isn't a delay or a file. Give seconds, like tandem sync 0.08, milliseconds, like tandem sync 80ms, or files to line up with the camera by sound, like tandem sync mic.wav.")
     }
 
@@ -887,6 +887,9 @@ struct CLI {
     /// extension that isn't a number.
     static func isSyncFile(_ text: String) -> Bool {
         if (try? syncDelay(text)) != nil { return false }
+        // A number too big to be a delay is still a number, not a file.
+        let number = text.lowercased().replacingOccurrences(of: "ms", with: "").replacingOccurrences(of: "s", with: "")
+        if Double(number) != nil { return false }
         return text.hasPrefix("med_") || text.contains("/") || text.contains(".")
     }
 

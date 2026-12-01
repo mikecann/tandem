@@ -151,9 +151,8 @@ final class ProjectWindowController: NSWindowController, NSWindowDelegate, NSMen
         NSWorkspace.shared.activateFileViewerSelecting([model.fileURL])
     }
 
-    /// True while the archive sheet is up (or archiving): quitting would
-    /// cut it off.
-    var isArchiving: Bool { archiveSheet != nil }
+    /// True while an archive is copying, which quitting would cut off.
+    var isArchiving: Bool { archiveSheet?.model.isRunning == true }
 
     /// Opens the archive sheet (see `ArchiveSheet.swift`).
     @objc func archiveProject(_ sender: Any?) {
@@ -272,8 +271,9 @@ final class ProjectWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        // A held Z can't be released while another window has the keys.
+        // A held Z (or K) can't be released while another window has the keys.
         model.zoomKeyHeld = false
+        router.releaseHolds()
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {

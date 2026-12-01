@@ -87,6 +87,19 @@ final class ProjectRenamerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: project.path), "nothing moved")
     }
 
+    /// The app's project list offers Rename for a project the app itself
+    /// has open (its windows minimised). That lock is this process's own,
+    /// and renaming under it split the project in two and deleted the lock.
+    func testItWontRenameAProjectThisProcessHasOpen() throws {
+        let session = try ProjectSession.open(project, owner: .app)
+        defer { _ = session.close() }
+        XCTAssertThrowsError(try ProjectRenamer.rename(project, to: "Renamed")) { error in
+            XCTAssertEqual((error as? ServiceError)?.code, "locked", "renamed a project this process has open")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: project.path), "the open project's file moved")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ProjectSession.lockURL(for: project).path), "the open project's lock file was deleted")
+    }
+
     func testItWontRenameAProjectSomethingHasOpen() throws {
         let lockURL = ProjectSession.lockURL(for: project)
         try FileManager.default.createDirectory(at: lockURL.deletingLastPathComponent(), withIntermediateDirectories: true)

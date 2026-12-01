@@ -333,7 +333,12 @@ enum SyncedPlacement {
         // The camera's track is the lowest with the take's camera on it
         // there; its angles are the take's tracks above it.
         let takeTracks = p.videoTracks.indices.filter { p.videoTracks[$0].clips(intersecting: range).contains(where: inTake) }
-        let base = takeTracks.first { p.videoTracks[$0].clips(intersecting: range).contains { inTake($0) && isCamera($0) } } ?? takeTracks[0]
+        // Every picture of the take there can be blurred or a redaction
+        // copy; the clip menu tries this on any clip, so it mustn't trap.
+        guard let lowest = takeTracks.first else {
+            throw EditError.invalid("\"\(shown.name)\" has no picture of the take between \(range.start) and \(range.end) that isn't blurred or a redaction")
+        }
+        let base = takeTracks.first { p.videoTracks[$0].clips(intersecting: range).contains { inTake($0) && isCamera($0) } } ?? lowest
         let angles = takeTracks.filter { $0 > base }
         guard location.index == base || angles.contains(location.index) else {
             throw EditError.invalid("\"\(shown.name)\" is under the take's camera track; angles go above it")

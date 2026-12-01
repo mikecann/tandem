@@ -1198,7 +1198,10 @@ public final class TandemService: @unchecked Sendable {
     func uniqueURL(_ url: URL) -> URL {
         var candidate = url
         var n = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
+        // An export still running (here, or writing its hidden partial
+        // from anywhere) has taken its name too.
+        let running = Set(runningExports.map(\.output))
+        while FileManager.default.fileExists(atPath: candidate.path) || running.contains(candidate.path) || RenderOutputs.isUnfinished(candidate) {
             let base = url.deletingPathExtension().lastPathComponent
             candidate = url.deletingLastPathComponent().appendingPathComponent("\(base) \(n).\(url.pathExtension)")
             n += 1

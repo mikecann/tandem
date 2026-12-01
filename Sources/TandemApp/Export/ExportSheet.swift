@@ -241,7 +241,9 @@ struct ExportSheetOverlay: View {
 
     private func defaultOutput() -> URL {
         let folder = model.folder.exportsFolder
-        let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+        // An export still running or queued counts as there.
+        let queued = model.exports.jobs.filter { !$0.isFinished && $0.output.deletingLastPathComponent().path == folder.path }.map(\.output.lastPathComponent)
+        let existing = RenderOutputs.takenNames(in: folder).union(queued)
         // The preset that fits the timeline is the plain export.
         let fits = selectedIndex == Self.defaultIndex(settings: model.project.settings)
         let name = VersionNaming.exportName(projectFile: model.fileName, preset: fits ? "" : preset.name, existing: existing)

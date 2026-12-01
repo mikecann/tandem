@@ -40,6 +40,20 @@ final class PersistenceTests: XCTestCase {
         XCTAssertTrue(own.contains("Video 2026-09-24 09.00.00.tandem"), "\(own)")
     }
 
+    func testBackupsCarryOnWhenTheNewestStampIsAhead() throws {
+        // Stamps are local time: after the clocks go back, or the Mac moves
+        // west, the newest reads as hours ahead. Backups stopped until then.
+        let project = Project.standard(name: "Video")
+        let url = folder.appendingPathComponent("Video.tandem")
+        try ProjectFile.save(project, revision: 1, to: url)
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        let ahead = ISO8601DateFormatter.backupStamp.string(from: Date().addingTimeInterval(3 * 3600))
+        try ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 0, project: project)).write(to: backups.appendingPathComponent("Video \(ahead).tandem"))
+        try ProjectFile.save(project, revision: 2, to: url)
+        let names = try backupNames()
+        XCTAssertEqual(names.count, 2, "no backup was taken while the newest stamp read as ahead: \(names)")
+    }
+
     // MARK: - Journal
 
     func journal() -> ProjectJournal {

@@ -968,6 +968,9 @@ struct SchemaValidator {
         }
 
         if case .number(let number) = value {
+            // "inf" and "nan" arrive as numbers; refused here, they're a bad
+            // request rather than an error re-encoding the command.
+            if !number.isFinite { problems.append("\(at)\(CommandSchemaNumber.text(number)) isn't a number Tandem can use") }
             if case .number(let minimum)? = rules["minimum"], number < minimum {
                 problems.append("\(at)\(CommandSchemaNumber.text(number)) is below the minimum \(CommandSchemaNumber.text(minimum))")
             }

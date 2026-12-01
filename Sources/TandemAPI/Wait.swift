@@ -301,7 +301,10 @@ extension TandemService {
     public func wait(_ request: WaitRequest) async throws -> WaitResult {
         let what = request.what ?? .jobs
         let started = Date()
-        let deadline = started.addingTimeInterval(min(max(request.timeout ?? WaitRequest.defaultTimeout, 0), WaitRequest.longestTimeout))
+        // A timeout of "nan" would make the deadline never pass and the
+        // sleep between checks crash.
+        let timeout = request.timeout.flatMap { $0.isNaN ? nil : $0 } ?? WaitRequest.defaultTimeout
+        let deadline = started.addingTimeInterval(min(max(timeout, 0), WaitRequest.longestTimeout))
         let project = coordinator.project
         let items = try resolveMedia(request.media ?? [], in: project)
         // Whoever holds the project queues this as it edits; asking again

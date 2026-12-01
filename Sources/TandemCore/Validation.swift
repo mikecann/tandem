@@ -61,6 +61,7 @@ public enum ProjectValidator {
             for clip in track.clips {
                 if clip.duration <= .zero { error("Clip \(clip.id) on \"\(track.name)\" has no duration.", clip.id) }
                 if clip.start < .zero { error("Clip \(clip.id) starts before 0.", clip.id) }
+                if clip.end > Time.longestTimeline { error("Clip \(clip.id) ends after \(Time.longestTimeline): check the time is in seconds.", clip.id) }
                 if clip.speed <= 0 { error("Clip \(clip.id) has speed \(clip.speed).", clip.id) }
                 if let previous {
                     if clip.start < previous.start {

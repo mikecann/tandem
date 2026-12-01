@@ -54,11 +54,20 @@ public struct Time: Hashable, Comparable, Sendable {
         Time(flicks: count * rate.flicksPerFrame)
     }
 
-    public static func + (lhs: Time, rhs: Time) -> Time { Time(flicks: lhs.flicks + rhs.flicks) }
-    public static func - (lhs: Time, rhs: Time) -> Time { Time(flicks: lhs.flicks - rhs.flicks) }
-    public static prefix func - (value: Time) -> Time { Time(flicks: -value.flicks) }
-    public static func += (lhs: inout Time, rhs: Time) { lhs.flicks += rhs.flicks }
-    public static func -= (lhs: inout Time, rhs: Time) { lhs.flicks -= rhs.flicks }
+    // Saturating rather than trapping: an agent's batch of huge moves
+    // overflowing here would crash the app applying it.
+    public static func + (lhs: Time, rhs: Time) -> Time { saturated(lhs.flicks.addingReportingOverflow(rhs.flicks), towards: rhs.flicks) }
+    public static func - (lhs: Time, rhs: Time) -> Time { saturated(lhs.flicks.subtractingReportingOverflow(rhs.flicks), towards: rhs.flicks == .min ? 1 : -rhs.flicks) }
+    public static prefix func - (value: Time) -> Time { value.flicks == .min ? largest : Time(flicks: min(max(-value.flicks, -largest.flicks), largest.flicks)) }
+    public static func += (lhs: inout Time, rhs: Time) { lhs = lhs + rhs }
+    public static func -= (lhs: inout Time, rhs: Time) { lhs = lhs - rhs }
+
+    /// Within ±`largest`, which leaves frame maths (rounding, ceilings) room
+    /// to work without overflowing.
+    private static func saturated(_ result: (partialValue: Int64, overflow: Bool), towards direction: Int64) -> Time {
+        if result.overflow { return direction > 0 ? largest : -largest }
+        return Time(flicks: min(max(result.partialValue, -largest.flicks), largest.flicks))
+    }
     public static func < (lhs: Time, rhs: Time) -> Bool { lhs.flicks < rhs.flicks }
 
     /// Scales a duration, for example by a clip speed. Rounds to the sample grid.
@@ -66,8 +75,43 @@ public struct Time: Hashable, Comparable, Sendable {
         Time(seconds: seconds * factor)
     }
 
+    /// The most samples a time can be from zero: 1e10 seconds' worth.
+    static let largestSamples: Int64 = 480_000_000_000_000
+
+    /// The furthest from zero a time can be, about 317 years. Times further
+    /// out saturate here rather than trap. It's three quarters of what fits
+    /// in flicks, leaving room for frame maths on top, and on the sample
+    /// grid, so it reads back the same.
+    public static let largest = Time(flicks: largestSamples * flicksPerSample48k)
+    public static var largestSeconds: Double { largest.seconds }
+
+    /// How far into the timeline anything can be: about 115 days. Edits that
+    /// would put a clip past it (an agent's time in milliseconds, 1e300)
+    /// are refused (`ProjectValidator`).
+    public static let longestTimeline = Time(seconds: largestRequestedSeconds)
+
+    /// Set to true in a decoder's `userInfo` for an agent's request, whose
+    /// times are refused past `largestRequestedSeconds`.
+    public static let requestKey = CodingUserInfoKey(rawValue: "tandem.request")!
+
+    /// The longest time an agent can type or send in a request: about 115
+    /// days, far past any video. Beyond it is a mistake (a date in
+    /// milliseconds, 1e300), better refused than quietly saturated.
+    public static let largestRequestedSeconds = 1e7
+
+    /// A time from seconds an agent typed or sent, or nil when it isn't one:
+    /// not a number, or beyond `largestRequestedSeconds`.
+    public init?(checkedSeconds seconds: Double) {
+        guard seconds.isFinite, abs(seconds) <= Time.largestRequestedSeconds else { return nil }
+        self.init(seconds: seconds)
+    }
+
     static func snapToSampleGrid(seconds: Double) -> Int64 {
-        let samples = (seconds * 48_000).rounded()
+        // Saturates rather than traps: an agent's 1e300 or "inf" reaching
+        // here would otherwise crash the app serving it. Not a number is 0.
+        guard !seconds.isNaN else { return 0 }
+        let limit = Double(largestSamples)
+        let samples = min(max((seconds * 48_000).rounded(), -limit), limit)
         return Int64(samples) * flicksPerSample48k
     }
 }
@@ -76,6 +120,14 @@ extension Time: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let seconds = try container.decode(Double.self)
+        // Not a number is refused. In an agent's request (`requestKey`), so
+        // is anything past `largestRequestedSeconds`: a time in milliseconds
+        // or 1e300 is a mistake. A project file reads anything finite,
+        // saturating at `largest`, so whatever an edit saved opens again.
+        let request = decoder.userInfo[Time.requestKey] as? Bool == true
+        guard seconds.isFinite, !request || abs(seconds) <= Time.largestRequestedSeconds else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "\(seconds) isn't a time Tandem can use. Give seconds, like 83.5.")
+        }
         self.init(seconds: seconds)
     }
 

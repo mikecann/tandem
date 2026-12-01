@@ -22,6 +22,13 @@ final class ExportPipeline: @unchecked Sendable {
     /// As given until `run` plans it for the project, then the plan's.
     private(set) var preset: ExportPreset
     let output: URL
+    /// Where the file is written until it's finished: hidden, beside
+    /// `output` (`RenderOutputs.partial`). A re-export used to delete the
+    /// earlier export before drawing a frame, and an export killed part way
+    /// (an agent's command timing out) left a broken file under the real
+    /// name with the old snapshot vouching for it. One a killed export left
+    /// is replaced by the next export of that name.
+    let partial: URL
     let progress: @Sendable (Double) -> Void
     /// How urgently it renders (`Exporter.qos`).
     let qos: DispatchQoS.QoSClass
@@ -55,6 +62,7 @@ final class ExportPipeline: @unchecked Sendable {
         self.context = context
         self.preset = preset
         self.output = output
+        partial = RenderOutputs.partial(for: output)
         self.qos = qos
         self.progress = progress
     }
@@ -89,6 +97,10 @@ final class ExportPipeline: @unchecked Sendable {
         }
         if let reason = RenderOutputs.protectedReason(output, project: context.project, folder: context.folder) {
             throw RenderError.export("\(reason); export somewhere else")
+        }
+        // The file is written hidden beside it first, and that's replaced too.
+        if RenderOutputs.protectedReason(partial, project: context.project, folder: context.folder) != nil {
+            throw RenderError.export("\(partial.lastPathComponent) is media in this project, and an export to \(output.lastPathComponent) is written there first; export somewhere else")
         }
         // Re-exporting over an earlier Tandem export is normal, and those
         // have their snapshot beside them. Anything else at that path (an
@@ -176,10 +188,10 @@ final class ExportPipeline: @unchecked Sendable {
                     try await encodeSound(built, audio: audioTracks, range: range, gainDB: gainDB, ceiling: ceiling)
                 }
             } catch {
-                try? FileManager.default.removeItem(at: output)
+                try? FileManager.default.removeItem(at: partial)
                 throw isCancelled ? RenderError.cancelled : error
             }
-            try writeSnapshot(range: range, loudness: loudness)
+            try putInPlace(range: range, loudness: loudness)
             report(1, force: true)
             return ExportResult(
                 path: output.path,
@@ -196,13 +208,17 @@ final class ExportPipeline: @unchecked Sendable {
             loudness = try await timed("encode") {
                 try await encode(built, video: videoTracks, audio: audioTracks, range: range, gainDB: gainDB, ceiling: ceiling, fps: fps)
             }
+            // Still holding the encoder, so another export to this name
+            // can't start writing its partial until this one is in place.
+            try putInPlace(range: range, loudness: loudness)
             await EncoderLock.shared.release()
         } catch {
+            // Before the encoder goes to the next export, which may be one
+            // to this name writing the same partial.
+            try? FileManager.default.removeItem(at: partial)
             await EncoderLock.shared.release()
-            try? FileManager.default.removeItem(at: output)
             throw isCancelled ? RenderError.cancelled : error
         }
-        try writeSnapshot(range: range, loudness: loudness)
         report(1, force: true)
         return ExportResult(
             path: output.path,
@@ -402,7 +418,7 @@ final class ExportPipeline: @unchecked Sendable {
         ceiling: Double?,
         fps: FrameRate
     ) async throws -> Loudness {
-        try? FileManager.default.removeItem(at: output)
+        try? FileManager.default.removeItem(at: partial)
         try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         try throwIfCancelled()
@@ -542,7 +558,7 @@ final class ExportPipeline: @unchecked Sendable {
         case "m4v": fileType = .m4v
         default: fileType = .mp4
         }
-        let writer = try AVAssetWriter(outputURL: output, fileType: fileType)
+        let writer = try AVAssetWriter(outputURL: partial, fileType: fileType)
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: hint)
         videoInput.expectsMediaDataInRealTime = false
         let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
@@ -622,7 +638,7 @@ final class ExportPipeline: @unchecked Sendable {
         gainDB: Double,
         ceiling: Double?
     ) async throws -> Loudness {
-        try? FileManager.default.removeItem(at: output)
+        try? FileManager.default.removeItem(at: partial)
         try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
         try throwIfCancelled()
         let reader = try AVAssetReader(asset: built.composition)
@@ -638,7 +654,7 @@ final class ExportPipeline: @unchecked Sendable {
             guard reader.startReading() else { throw reader.error ?? RenderError.export("couldn't read the mix") }
         }
         let wav = output.pathExtension.lowercased() == "wav"
-        let writer = try AVAssetWriter(outputURL: output, fileType: wav ? .wav : .m4a)
+        let writer = try AVAssetWriter(outputURL: partial, fileType: wav ? .wav : .m4a)
         let settings: [String: Any] = wav ? [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: AudioBuffers.sampleRate,
@@ -692,11 +708,38 @@ final class ExportPipeline: @unchecked Sendable {
         return master.loudness
     }
 
+    /// Puts the finished file and its snapshot at `output`, replacing an
+    /// earlier export of that name only now there's a new one. The snapshot
+    /// is written first, hidden, so a disk that fills up can't leave the new
+    /// film beside the old snapshot; a cancel that came while the file was
+    /// being finished keeps the earlier export.
+    private func putInPlace(range: TimeRange, loudness: Loudness) throws {
+        let snapshot = URL(fileURLWithPath: output.path + ".\(ProjectFile.fileExtension)")
+        let stagedSnapshot = output.deletingLastPathComponent().appendingPathComponent(".\(output.lastPathComponent).partial")
+        do {
+            try throwIfCancelled()
+            try snapshotData(range: range, loudness: loudness).write(to: stagedSnapshot)
+            try throwIfCancelled()
+            guard rename(partial.path, output.path) == 0 else {
+                throw RenderError.export("couldn't put the export at \(output.lastPathComponent): \(String(cString: strerror(errno)))")
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: partial)
+            try? FileManager.default.removeItem(at: stagedSnapshot)
+            throw error
+        }
+        guard rename(stagedSnapshot.path, snapshot.path) == 0 else {
+            let reason = String(cString: strerror(errno))
+            try? FileManager.default.removeItem(at: stagedSnapshot)
+            throw RenderError.export("couldn't write \(snapshot.lastPathComponent): \(reason)")
+        }
+    }
+
     // MARK: - Snapshot
 
     /// The project as rendered, beside the output (`<output>.tandem`), with
     /// media paths made absolute so it opens from anywhere.
-    private func writeSnapshot(range: TimeRange, loudness: Loudness) throws {
+    private func snapshotData(range: TimeRange, loudness: Loudness) throws -> Data {
         var project = context.project
         for i in project.media.indices {
             project.media[i].path = context.folder.url(for: project.media[i]).path
@@ -716,14 +759,50 @@ final class ExportPipeline: @unchecked Sendable {
             var revision: Int
             var project: Project
         }
-        let data = try ProjectFile.encoder().encode(Snapshot(revision: 0, project: project))
-        try data.write(to: URL(fileURLWithPath: output.path + ".tandem"), options: .atomic)
+        return try ProjectFile.encoder().encode(Snapshot(revision: 0, project: project))
     }
 }
 
 /// Files a render (an export, a review clip, a frame, a screenshot) must
 /// never write over.
 public enum RenderOutputs {
+    /// Where an export is written until it's finished: hidden, beside the
+    /// output, `.<name>.partial.<extension>`.
+    public static func partial(for output: URL) -> URL {
+        output.deletingLastPathComponent()
+            .appendingPathComponent(".\(output.deletingPathExtension().lastPathComponent).partial.\(output.pathExtension)")
+    }
+
+    /// The output an unfinished export's file name (`partial(for:)`) is
+    /// for, or nil for any other name: so a name being exported to counts
+    /// as taken.
+    public static func output(ofPartial name: String) -> String? {
+        guard name.hasPrefix(".") else { return nil }
+        let rest = name.dropFirst()
+        guard let marker = rest.range(of: ".partial.", options: .backwards), marker.lowerBound > rest.startIndex else { return nil }
+        return String(rest[..<marker.lowerBound]) + "." + String(rest[marker.upperBound...])
+    }
+
+    /// True while an export to `output` is writing its file: the hidden
+    /// partial is there and was written to in the last two minutes. One a
+    /// killed export left goes stale, so its name is used (and the leftover
+    /// replaced) by the next export.
+    public static func isUnfinished(_ output: URL, now: Date = Date()) -> Bool {
+        guard let modified = (try? FileManager.default.attributesOfItem(atPath: partial(for: output).path))?[.modificationDate] as? Date else { return false }
+        return now.timeIntervalSince(modified) < 120
+    }
+
+    /// The file names in `folder`, with the names exports there are still
+    /// writing to (`isUnfinished`), for picking a free name.
+    public static func takenNames(in folder: URL) -> Set<String> {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        var taken = Set(names)
+        for name in names {
+            if let output = output(ofPartial: name), isUnfinished(folder.appendingPathComponent(output)) { taken.insert(output) }
+        }
+        return taken
+    }
+
     /// Why writing `output` would destroy work, or nil when it wouldn't: it
     /// is a Tandem project (this one or any other), or a file this project
     /// plays. Paths are compared after resolving links, which also brings a

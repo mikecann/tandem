@@ -95,9 +95,16 @@ public enum ProjectFile {
         let folder = supportFolder(for: url).appendingPathComponent("backups", isDirectory: true)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = url.deletingPathExtension().lastPathComponent
-        if keep == nil, let newest = backups(of: url).last, let date = backupDate(newest.lastPathComponent, of: name),
-           now.timeIntervalSince(date) < BackupPolicy.minimumSpacing {
-            return
+        // Stamps are local time, so after the clocks go back or the Mac
+        // moves west the newest can read as hours ahead. Spacing goes by the
+        // newest that isn't, or no backups would be taken until then.
+        if keep == nil {
+            let stamps = backups(of: url)
+            var newest = stamps.last.flatMap { backupDate($0.lastPathComponent, of: name) }
+            if newest.map({ $0 > now }) ?? true {
+                newest = stamps.compactMap { backupDate($0.lastPathComponent, of: name) }.filter { $0 <= now }.max()
+            }
+            if let date = newest, now.timeIntervalSince(date) < BackupPolicy.minimumSpacing { return }
         }
         let stamp = ISO8601DateFormatter.backupStamp.string(from: now)
         let target = folder.appendingPathComponent("\(name) \(stamp).\(fileExtension)")

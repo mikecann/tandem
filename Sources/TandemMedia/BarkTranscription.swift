@@ -71,11 +71,20 @@ enum BarkTranscription {
     static func transcribe(_ feed: BarkFeed, origin: Double, duration: Double, context: JobContext, models: URL, vocabulary: URL, runtime: BarkRuntime = .shared) async throws -> Transcript {
         let duration = max(duration, 0.001)
         var words: [TranscriptWord] = []
-        let lease = try await runtime.lease(models: models, vocabulary: vocabulary)
-        defer { Task { await runtime.release() } }
+        var held: BarkRuntime.Lease? = try await runtime.lease(models: models, vocabulary: vocabulary)
+        defer { if held != nil { Task { await runtime.release() } } }
         context.progress(0, message: "Transcribing with \(engine)")
         while let piece = try await Blocking.run(qos: context.qos, { try feed.nextPiece() }) {
-            try await context.checkpoint()
+            // Stepping aside for a more urgent job gives the model back
+            // first: that job may be another transcript, which needs it, and
+            // while this one held it each waited for the other for good.
+            try await context.checkpoint(stepAside: {
+                held = nil
+                await runtime.release()
+            }, stepBack: {
+                held = try await runtime.lease(models: models, vocabulary: vocabulary)
+            })
+            guard let lease = held else { throw CancellationError() }
             let short = duration * Double(sampleRate) + Double(leadIn) <= Double(shortLimit)
             let tokens = try await lease.tokens(for: piece.samples, short: short)
             words += place(Self.words(from: tokens), pieceStart: piece.start, pieceSamples: piece.samples.count)

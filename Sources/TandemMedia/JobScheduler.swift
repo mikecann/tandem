@@ -506,8 +506,11 @@ final class JobContext: @unchecked Sendable {
 
     /// Call between frames or chunks: throws if the job was cancelled,
     /// hands the encoder to a waiting export, and steps aside for a more
-    /// urgent job, carrying on where it left off afterwards.
-    func checkpoint() async throws {
+    /// urgent job, carrying on where it left off afterwards. A job holding
+    /// something else the urgent job may need (Bark's model) gives it back
+    /// in `stepAside` and takes it again in `stepBack`, as it does the
+    /// encoder; `stepBack` doesn't run when the job was cancelled meanwhile.
+    func checkpoint(stepAside: () async -> Void = {}, stepBack: () async throws -> Void = {}) async throws {
         try checkCancellation()
         let holding = lock.withLock { holdsEncoder }
         if holding, let encoderLock {
@@ -527,7 +530,12 @@ final class JobContext: @unchecked Sendable {
         guard let scheduler else { return }
         if scheduler.shouldYield(id: id) {
             if holding { await releaseEncoder() }
+            await stepAside()
             await scheduler.pause(id: id)
+            try checkCancellation()
+            try await stepBack()
+            // Cancelled while it waited to take things back: what it took
+            // back is given up by whoever owns it as the throw unwinds.
             try checkCancellation()
             if holding { await acquireEncoder() }
         }

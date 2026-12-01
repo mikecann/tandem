@@ -28,7 +28,7 @@ public enum TimeText {
             if index > 0 && value >= 60 { return nil }
             total = total * 60 + value
         }
-        return Time(seconds: negative ? -total : total)
+        return Time(checkedSeconds: negative ? -total : total)
     }
 
     /// A duration for reading: `0.450s` under a minute, `01:02.500` above.
@@ -61,7 +61,10 @@ extension KeyedDecodingContainer {
     func decodeTime(_ key: Key) throws -> Time? {
         guard contains(key), try !decodeNil(forKey: key) else { return nil }
         if let seconds = try? decode(Double.self, forKey: key) {
-            return Time(seconds: seconds)
+            guard let time = Time(checkedSeconds: seconds) else {
+                throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "\(seconds) isn't a time Tandem can use. Give seconds, like 83.5.")
+            }
+            return time
         }
         let text = try decode(String.self, forKey: key)
         guard let time = TimeText.parse(text) else {
@@ -85,7 +88,10 @@ extension KeyedDecodingContainer {
         var times: [Time] = []
         while !list.isAtEnd {
             if let seconds = try? list.decode(Double.self) {
-                times.append(Time(seconds: seconds))
+                guard let time = Time(checkedSeconds: seconds) else {
+                    throw DecodingError.dataCorruptedError(in: list, debugDescription: "\(seconds) isn't a time Tandem can use. Give seconds, like 83.5.")
+                }
+                times.append(time)
                 continue
             }
             let text = try list.decode(String.self)

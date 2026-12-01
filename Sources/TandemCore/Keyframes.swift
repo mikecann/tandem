@@ -83,9 +83,11 @@ extension Array where Element == Keyframe {
     /// it holds the first value, after the last it holds the last. A
     /// `circular` value is an angle that blends the short way round.
     public func value(at time: Time, circular: Bool = false) -> ParamValue? {
-        guard let first = first else { return nil }
+        // Sorted first: a patch can leave the list out of order, and the
+        // list's own first isn't then the earliest.
         let sorted = self.sorted { $0.time < $1.time }
-        if time <= first.time || sorted.count == 1 { return sorted[0].value }
+        guard let first = sorted.first else { return nil }
+        if time <= first.time || sorted.count == 1 { return first.value }
         guard let last = sorted.last, time < last.time else { return sorted.last?.value }
         for i in 0..<(sorted.count - 1) {
             let a = sorted[i]

@@ -385,6 +385,62 @@ final class ExportTests: XCTestCase {
         _ = try await Exporter(context: context, preset: preset(loudness: nil), output: ours).run()
     }
 
+    /// A re-export that doesn't finish (cancelled, failed, or its process
+    /// killed) leaves the earlier export as it was: the new file is written
+    /// hidden beside it and only takes its place once it's whole.
+    func testAReExportThatDoesntFinishKeepsTheEarlierOne() async throws {
+        let media = try TestMedia()
+        _ = try await media.movie("red.mov", seconds: 2, draw: { TestMedia.fill($1, 1, 0, 0) })
+        let clip = Clip(id: "clip_s", content: .media(mediaID: "med_r"), start: .zero, duration: t(2))
+        let project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_r", "red.mov", seconds: 2)])
+        let context = RenderContext(project: project, folder: media.projectFolder)
+        let out = media.folder.appendingPathComponent("final.mp4")
+        _ = try await Exporter(context: context, preset: preset(loudness: nil), output: out).run()
+        let before = try Data(contentsOf: out)
+
+        for threshold in [0.01, 0.5, 0.9] {
+            let exporter = Exporter(context: context, preset: preset(loudness: nil), output: out)
+            do {
+                _ = try await exporter.run { progress in
+                    if progress > threshold { exporter.cancel() }
+                }
+                XCTFail("expected cancellation at \(threshold)")
+            } catch {
+                XCTAssertEqual(error as? RenderError, .cancelled, "at \(threshold)")
+            }
+            XCTAssertEqual(try? Data(contentsOf: out), before, "cancelling a re-export at \(threshold) lost the earlier export")
+        }
+
+        // Cancelled while it waited for the encoder (another export had it):
+        // it deleted the earlier export before it saw the cancel.
+        await EncoderLock.shared.acquire(priority: .export)
+        let queued = Exporter(context: context, preset: preset(loudness: nil), output: out)
+        let running = Task { try await queued.run() }
+        let deadline = Date().addingTimeInterval(30)
+        while await EncoderLock.shared.waitingCount == 0, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let waiting = await EncoderLock.shared.waitingCount
+        XCTAssertEqual(waiting, 1, "the re-export never queued for the encoder, so this didn't test the wait")
+        queued.cancel()
+        await EncoderLock.shared.release()
+        do {
+            _ = try await running.value
+            XCTFail("expected cancellation")
+        } catch {
+            XCTAssertEqual(error as? RenderError, .cancelled)
+        }
+        XCTAssertEqual(try? Data(contentsOf: out), before, "cancelling a re-export waiting for the encoder lost the earlier export")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: media.folder.path).filter { $0.contains(".partial") }
+        XCTAssertEqual(leftovers, [], "the unfinished file is cleaned up")
+
+        // Finished, it replaces the earlier one.
+        let replacing = Exporter(context: context, preset: preset(codec: .hevc, loudness: nil), output: out)
+        _ = try await replacing.run()
+        XCTAssertNotEqual(try Data(contentsOf: out), before)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: out.path + ".tandem"))
+    }
+
     func testCancellingStopsAndRemovesTheFile() async throws {
         let media = try TestMedia()
         try await media.movie("long.mov", seconds: 4, draw: { TestMedia.drawIndex($0, $1) }, sound: { i in (i / 6_000) % 2 == 0 ? 0.3 : 0.01 })

@@ -99,7 +99,9 @@ extension SegmentMaker.Field {
     /// `clip_x` or `clip_x=Label`.
     public static func parse(_ text: String) -> SegmentMaker.Field {
         let parts = text.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-        return SegmentMaker.Field(clipID: parts[0], label: parts.count > 1 && !parts[1].isEmpty ? parts[1] : nil)
+        // "" and "=" split to nothing; an empty clip ID is refused later
+        // as a clip the segment doesn't have.
+        return SegmentMaker.Field(clipID: parts.first ?? "", label: parts.count > 1 && !parts[1].isEmpty ? parts[1] : nil)
     }
 }
 

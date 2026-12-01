@@ -34,7 +34,14 @@ struct Arguments {
         func value(for name: String) throws -> String {
             index += 1
             guard index < arguments.count else { throw UsageError(message: "--\(name) needs a value.") }
-            return arguments[index]
+            // `--key --dry-run` would take "--dry-run" as the key and edit
+            // for real. A value that really starts with "--" can be given
+            // as --name=value.
+            let next = arguments[index]
+            if next.hasPrefix("--") || (next.hasPrefix("-") && shortOptions[String(next.dropFirst())] != nil) {
+                throw UsageError(message: "--\(name) needs a value before \(next).")
+            }
+            return next
         }
         while index < arguments.count {
             let argument = arguments[index]
@@ -111,7 +118,7 @@ struct Arguments {
 
     func number(_ name: String) throws -> Double? {
         guard let text = options[name] else { return nil }
-        guard let value = Double(text) else { throw UsageError(message: "--\(name) needs a number, not \"\(text)\".") }
+        guard let value = Double(text), value.isFinite else { throw UsageError(message: "--\(name) needs a number, not \"\(text)\".") }
         return value
     }
 

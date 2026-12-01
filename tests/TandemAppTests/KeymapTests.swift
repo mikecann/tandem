@@ -133,6 +133,14 @@ final class KeyboardRouterTests: XCTestCase {
         XCTAssertEqual(performed.suffix(1), [.nudgeLeft])
         XCTAssertFalse(router.route(KeyChord("cmd+ctrl+9")!, keyUp: false, isRepeat: false), "unbound keys pass through")
 
+        // K let go in another app: its key-up never comes, so the window
+        // forgets it on losing the keys.
+        XCTAssertTrue(router.route(KeyChord("k")!, keyUp: false, isRepeat: false))
+        router.releaseHolds()
+        XCTAssertTrue(router.route(KeyChord("l")!, keyUp: false, isRepeat: false))
+        XCTAssertEqual(performed.suffix(1), [.shuttleForward], "L shuttles again rather than stepping")
+        XCTAssertEqual(steps, [1, -1])
+
         XCTAssertTrue(router.route(KeyChord("z")!, keyUp: false, isRepeat: false))
         _ = router.route(KeyChord("z")!, keyUp: true, isRepeat: false)
         XCTAssertEqual(held.map(\.1), [true, false])
