@@ -384,7 +384,7 @@ private struct SheetRow<Content: View>: View {
 }
 
 /// Exports in this session with their state.
-private struct ExportJobList: View {
+struct ExportJobList: View {
     let model: EditorModel
 
     var body: some View {
@@ -413,6 +413,7 @@ private struct ExportJobList: View {
                         .font(.ui(11.5))
                         .foregroundStyle(Self.colour(job).color)
                         .lineLimit(1)
+                        .help(job.warnings.joined(separator: "\n"))
                     if case .done = job.state {
                         OutlineButton(title: "Show") { NSWorkspace.shared.activateFileViewerSelecting([job.output]) }
                     } else if !job.isFinished {
@@ -432,7 +433,8 @@ private struct ExportJobList: View {
         case .running(let progress): return "\(Int(progress * 100))%"
         case .done(let result):
             let lufs = result.integratedLUFS.map { String(format: " · %.1f LUFS", $0).replacingOccurrences(of: "-", with: "−") } ?? ""
-            return "Done in \(Int(result.elapsed)) s\(lufs)"
+            let warned = job.warnings.isEmpty ? "" : " · \(job.warnings.count) warning\(job.warnings.count == 1 ? "" : "s")"
+            return "Done in \(Int(result.elapsed)) s\(lufs)\(warned)"
         case .failed(let message): return message
         case .cancelled: return "Cancelled"
         }
@@ -441,7 +443,7 @@ private struct ExportJobList: View {
     static func colour(_ job: ExportJob) -> Swatch {
         switch job.state {
         case .failed: return Theme.red
-        case .done: return Theme.green
+        case .done: return job.warnings.isEmpty ? Theme.green : Theme.amber
         case .running: return Theme.amber
         default: return Theme.textMuted
         }

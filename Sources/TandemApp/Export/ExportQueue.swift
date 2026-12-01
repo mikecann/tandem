@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import TandemAPI
 import TandemCore
 import TandemMedia
 import TandemRender
@@ -19,6 +20,11 @@ struct ExportJob: Identifiable, Equatable {
     var output: URL
     var state: State = .queued
     var started: Date?
+    /// What a finished export rendered differently from the timeline (a
+    /// file it couldn't open plays as black or silence, a sticker it
+    /// couldn't convert is left out). The export still finishes, so this is
+    /// the only place Mike hears about it.
+    var warnings: [String] = []
 
     var isFinished: Bool {
         switch state {
@@ -84,7 +90,10 @@ final class ExportQueue {
         let task = Task { [weak self] in
             do {
                 let result = try await exporter.run(progress: report)
-                self?.finish(id, .done(result))
+                // The same lines `tandem export` prints: only ones about
+                // what plays in the range that was exported.
+                let warnings = RenderWarnings.relevant(exporter.warnings, in: context.project, range: job.preset.range)
+                self?.finish(id, .done(result), warnings: warnings)
             } catch is CancellationError {
                 self?.finish(id, .cancelled)
             } catch {
@@ -105,9 +114,12 @@ final class ExportQueue {
         jobs[index].state = state
     }
 
-    private func finish(_ id: UUID, _ state: ExportJob.State) {
+    private func finish(_ id: UUID, _ state: ExportJob.State, warnings: [String] = []) {
         if let index = jobs.firstIndex(where: { $0.id == id }) {
-            if jobs[index].state != .cancelled { jobs[index].state = state }
+            if jobs[index].state != .cancelled {
+                jobs[index].state = state
+                jobs[index].warnings = warnings
+            }
             onFinish?(jobs[index])
         }
         contexts[id] = nil

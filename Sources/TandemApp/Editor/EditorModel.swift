@@ -272,7 +272,12 @@ final class EditorModel {
             switch job.state {
             case .done(let result):
                 ExportSpeed.record(result)
-                self.show(.info, "Exported \(job.output.lastPathComponent).")
+                if let first = job.warnings.first {
+                    let more = job.warnings.count > 1 ? " (and \(job.warnings.count - 1) more)" : ""
+                    self.show(.warning, "Exported \(job.output.lastPathComponent), but: \(first)\(more)")
+                } else {
+                    self.show(.info, "Exported \(job.output.lastPathComponent).")
+                }
             case .failed(let message):
                 self.show(.error, "Export failed: \(message)")
             default:
