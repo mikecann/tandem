@@ -101,7 +101,7 @@ public enum ProjectFile {
         if keep == nil {
             let stamps = backups(of: url)
             var newest = stamps.last.flatMap { backupDate($0.lastPathComponent, of: name) }
-            if let date = newest, date > now {
+            if newest.map({ $0 > now }) ?? true {
                 newest = stamps.compactMap { backupDate($0.lastPathComponent, of: name) }.filter { $0 <= now }.max()
             }
             if let date = newest, now.timeIntervalSince(date) < BackupPolicy.minimumSpacing { return }

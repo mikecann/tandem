@@ -204,13 +204,15 @@ final class ExportPipeline: @unchecked Sendable {
             loudness = try await timed("encode") {
                 try await encode(built, video: videoTracks, audio: audioTracks, range: range, gainDB: gainDB, ceiling: ceiling, fps: fps)
             }
+            // Still holding the encoder, so another export to this name
+            // can't start writing its partial until this one is in place.
+            try putInPlace(range: range, loudness: loudness)
             await EncoderLock.shared.release()
         } catch {
             await EncoderLock.shared.release()
             try? FileManager.default.removeItem(at: partial)
             throw isCancelled ? RenderError.cancelled : error
         }
-        try putInPlace(range: range, loudness: loudness)
         report(1, force: true)
         return ExportResult(
             path: output.path,
@@ -707,7 +709,7 @@ final class ExportPipeline: @unchecked Sendable {
     /// being finished keeps the earlier export.
     private func putInPlace(range: TimeRange, loudness: Loudness) throws {
         let snapshot = URL(fileURLWithPath: output.path + ".\(ProjectFile.fileExtension)")
-        let stagedSnapshot = output.deletingLastPathComponent().appendingPathComponent(".\(snapshot.lastPathComponent).partial")
+        let stagedSnapshot = output.deletingLastPathComponent().appendingPathComponent(".\(output.lastPathComponent).partial")
         do {
             try throwIfCancelled()
             try snapshotData(range: range, loudness: loudness).write(to: stagedSnapshot)
@@ -768,10 +770,30 @@ public enum RenderOutputs {
     /// for, or nil for any other name: so a name being exported to counts
     /// as taken.
     public static func output(ofPartial name: String) -> String? {
-        guard name.hasPrefix("."), let marker = name.range(of: ".partial.", options: .backwards) else { return nil }
-        let stem = name[name.index(after: name.startIndex)..<marker.lowerBound]
-        guard !stem.isEmpty else { return nil }
-        return String(stem) + "." + String(name[marker.upperBound...])
+        guard name.hasPrefix(".") else { return nil }
+        let rest = name.dropFirst()
+        guard let marker = rest.range(of: ".partial.", options: .backwards), marker.lowerBound > rest.startIndex else { return nil }
+        return String(rest[..<marker.lowerBound]) + "." + String(rest[marker.upperBound...])
+    }
+
+    /// True while an export to `output` is writing its file: the hidden
+    /// partial is there and was written to in the last two minutes. One a
+    /// killed export left goes stale, so its name is used (and the leftover
+    /// replaced) by the next export.
+    public static func isUnfinished(_ output: URL, now: Date = Date()) -> Bool {
+        guard let modified = (try? FileManager.default.attributesOfItem(atPath: partial(for: output).path))?[.modificationDate] as? Date else { return false }
+        return now.timeIntervalSince(modified) < 120
+    }
+
+    /// The file names in `folder`, with the names exports there are still
+    /// writing to (`isUnfinished`), for picking a free name.
+    public static func takenNames(in folder: URL) -> Set<String> {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        var taken = Set(names)
+        for name in names {
+            if let output = output(ofPartial: name), isUnfinished(folder.appendingPathComponent(output)) { taken.insert(output) }
+        }
+        return taken
     }
 
     /// Why writing `output` would destroy work, or nil when it wouldn't: it

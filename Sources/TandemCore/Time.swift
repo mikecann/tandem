@@ -54,11 +54,18 @@ public struct Time: Hashable, Comparable, Sendable {
         Time(flicks: count * rate.flicksPerFrame)
     }
 
-    public static func + (lhs: Time, rhs: Time) -> Time { Time(flicks: lhs.flicks + rhs.flicks) }
-    public static func - (lhs: Time, rhs: Time) -> Time { Time(flicks: lhs.flicks - rhs.flicks) }
-    public static prefix func - (value: Time) -> Time { Time(flicks: -value.flicks) }
-    public static func += (lhs: inout Time, rhs: Time) { lhs.flicks += rhs.flicks }
-    public static func -= (lhs: inout Time, rhs: Time) { lhs.flicks -= rhs.flicks }
+    // Saturating rather than trapping: an agent's batch of huge moves
+    // overflowing here would crash the app applying it.
+    public static func + (lhs: Time, rhs: Time) -> Time { saturated(lhs.flicks.addingReportingOverflow(rhs.flicks), towards: rhs.flicks) }
+    public static func - (lhs: Time, rhs: Time) -> Time { saturated(lhs.flicks.subtractingReportingOverflow(rhs.flicks), towards: rhs.flicks == .min ? 1 : -rhs.flicks) }
+    public static prefix func - (value: Time) -> Time { value.flicks == .min ? largest : Time(flicks: -value.flicks) }
+    public static func += (lhs: inout Time, rhs: Time) { lhs = lhs + rhs }
+    public static func -= (lhs: inout Time, rhs: Time) { lhs = lhs - rhs }
+
+    private static func saturated(_ result: (partialValue: Int64, overflow: Bool), towards direction: Int64) -> Time {
+        guard result.overflow else { return Time(flicks: result.partialValue) }
+        return direction > 0 ? largest : -largest
+    }
     public static func < (lhs: Time, rhs: Time) -> Bool { lhs.flicks < rhs.flicks }
 
     /// Scales a duration, for example by a clip speed. Rounds to the sample grid.
@@ -66,16 +73,24 @@ public struct Time: Hashable, Comparable, Sendable {
         Time(seconds: seconds * factor)
     }
 
-    /// The furthest from zero a time can be: about 115 days. Far past any
-    /// video, and small enough that adding up a thousand such times (an
-    /// agent's batch of moves) can't overflow.
-    public static let largestSeconds = 1e7
+    /// The most samples a time can be from zero.
+    static let largestSamples = Int64.max / flicksPerSample48k
 
-    /// A time from seconds that came from outside (an agent's JSON or
-    /// text), or nil when it isn't one Tandem can hold: not a number, or
-    /// beyond `largestSeconds` (a date in milliseconds, 1e300).
+    /// The furthest from zero a time can be, about 414 years: what fits in
+    /// flicks, on the sample grid so it reads back the same. Times further
+    /// out saturate here rather than trap.
+    public static let largest = Time(flicks: largestSamples * flicksPerSample48k)
+    public static var largestSeconds: Double { largest.seconds }
+
+    /// The longest time an agent can type or send in a request: about 115
+    /// days, far past any video. Beyond it is a mistake (a date in
+    /// milliseconds, 1e300), better refused than quietly saturated.
+    public static let largestRequestedSeconds = 1e7
+
+    /// A time from seconds an agent typed or sent, or nil when it isn't one:
+    /// not a number, or beyond `largestRequestedSeconds`.
     public init?(checkedSeconds seconds: Double) {
-        guard seconds.isFinite, abs(seconds) <= Time.largestSeconds else { return nil }
+        guard seconds.isFinite, abs(seconds) <= Time.largestRequestedSeconds else { return nil }
         self.init(seconds: seconds)
     }
 
@@ -83,8 +98,8 @@ public struct Time: Hashable, Comparable, Sendable {
         // Saturates rather than traps: an agent's 1e300 or "inf" reaching
         // here would otherwise crash the app serving it. Not a number is 0.
         guard !seconds.isNaN else { return 0 }
-        let clamped = min(max(seconds, -largestSeconds), largestSeconds)
-        let samples = (clamped * 48_000).rounded()
+        let limit = Double(largestSamples)
+        let samples = min(max((seconds * 48_000).rounded(), -limit), limit)
         return Int64(samples) * flicksPerSample48k
     }
 }
@@ -93,10 +108,12 @@ extension Time: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let seconds = try container.decode(Double.self)
-        guard let time = Time(checkedSeconds: seconds) else {
+        // Not a number is refused. Anything finite is read, saturating at
+        // `largestSeconds`, so whatever an edit saved always opens again.
+        guard seconds.isFinite else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "\(seconds) isn't a time Tandem can use. Give seconds, like 83.5.")
         }
-        self = time
+        self.init(seconds: seconds)
     }
 
     public func encode(to encoder: Encoder) throws {

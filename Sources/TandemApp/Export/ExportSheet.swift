@@ -241,9 +241,8 @@ struct ExportSheetOverlay: View {
 
     private func defaultOutput() -> URL {
         let folder = model.folder.exportsFolder
-        // An export still running counts as there (`RenderOutputs.partial`).
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        let existing = Set(names.map { RenderOutputs.output(ofPartial: $0) ?? $0 })
+        // An export still running counts as there.
+        let existing = RenderOutputs.takenNames(in: folder)
         // The preset that fits the timeline is the plain export.
         let fits = selectedIndex == Self.defaultIndex(settings: model.project.settings)
         let name = VersionNaming.exportName(projectFile: model.fileName, preset: fits ? "" : preset.name, existing: existing)

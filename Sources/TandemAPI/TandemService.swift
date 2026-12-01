@@ -1200,7 +1200,7 @@ public final class TandemService: @unchecked Sendable {
         var n = 2
         // An export still running is written beside its name, hidden, so
         // that name is taken too.
-        while FileManager.default.fileExists(atPath: candidate.path) || FileManager.default.fileExists(atPath: RenderOutputs.partial(for: candidate).path) {
+        while FileManager.default.fileExists(atPath: candidate.path) || RenderOutputs.isUnfinished(candidate) {
             let base = url.deletingPathExtension().lastPathComponent
             candidate = url.deletingLastPathComponent().appendingPathComponent("\(base) \(n).\(url.pathExtension)")
             n += 1
