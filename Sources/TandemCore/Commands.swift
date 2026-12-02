@@ -172,8 +172,8 @@ public enum EditCommand: Codable, Equatable, Sendable {
     /// Holds the frame `clipID` shows a frame before `range` over `range`
     /// (timeline times inside the clip), to cover a flash: a stale frame,
     /// or the preview jumping for a frame as Mike clicked. Picture only:
-    /// just this clip is cut, the held piece is a freeze frame, and every
-    /// piece stays linked to the take, whose sound plays on uncut.
+    /// nothing is cut, the hold goes in the clip's `holds` by media time,
+    /// and the take's sound plays on as it was.
     case holdFrame(clipID: String, range: TimeRange)
     /// Hides `rect` of a picture (fractions of the source frame from the top
     /// left, as `zoomToRegion` takes) over `range`: a QR code, an email

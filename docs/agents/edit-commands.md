@@ -58,7 +58,7 @@ removes a field. A range is always an object under its own key (`"range":
 | | `roll` | move the cut between two clips |
 | | `slip` | change which part of the file a clip plays |
 | | `slide` | move a clip between its neighbours |
-| | `holdFrame` | hold the frame before a flash over it, picture only (`check` gives these for flickers) |
+| | `holdFrame` | hold the frame before a flash over it, picture only (`check` gives these for flickers; [below](#holdframe)) |
 | | `redact` | pixelate or blur part of a picture over a range ([recipe](layout-and-colour.md#hide-part-of-the-picture)) |
 | | `setSpeed` | change speed, keeping the media |
 | Clips | `moveClips` | move in time or to another track |
@@ -239,6 +239,14 @@ clip at its end (a ripple trim, `setSpeed` slower with `ripple`) still take
 a marker at that end along with the clip after it, and a section card's
 room (`addSectionCards` with `insert`) moves its marker on with the section.
 
+An `at` within half a frame of a clip's start or end on a track it splits
+goes on that cut, so a time read to the millisecond doesn't leave a sliver.
+Further inside a clip it splits where you said, and a piece under a quarter
+second either side of the insert gets a warning with the clip's own start
+or end to use instead.
+
+## holdFrame
+
 `holdFrame` doesn't cut the clip: it adds a hold to the clip's `holds`
 (`{"source": <range in media time>, "frame": <media time shown>}`), so the
 clip stays one clip, linked as it was, and the hold stays on the frames it
@@ -247,12 +255,6 @@ clip into pieces that all shared the take's link group, and a linked trim
 then moved every piece's edge: on the workbench short (19 Nov 2026) that
 pushed the camera 0.2 to 0.4 s off the voice. To take a hold out, set
 `holds` with `updateClip` (`null` clears them all).
-
-An `at` within half a frame of a clip's start or end on a track it splits
-goes on that cut, so a time read to the millisecond doesn't leave a sliver.
-Further inside a clip it splits where you said, and a piece under a quarter
-second either side of the insert gets a warning with the clip's own start
-or end to use instead.
 
 ## blade
 
@@ -321,8 +323,8 @@ back inside its file first.
 
 ## applyLayout, zoomToRegion, addMotion
 
-- `pipRight` is Mike's usual PiP: 50% with the cutout and Filmora's drop
-  shadow, bottom right. `split` puts the camera on the right half and
+- `pipRight` is Mike's usual PiP: 50% with the cutout and a soft dark glow
+  all round him, bottom right. `split` puts the camera on the right half and
   everything else on the left.
 - `zoomToRegion`'s `rect` is a part of the source, 0 to 1 from its top
   left. Where a zoom draws a screen recording at 1.3x its own pixels or
@@ -339,15 +341,16 @@ back inside its file first.
 ## Transitions
 
 A transition joins two touching clips on one track, or sits at one clip's
-head or tail. `direction` is for push, slide and wipe. A transition between
+head or tail. `direction` is for push, slide, cut slide and wipe. A transition between
 two clips is centred on the cut, so each clip plays half its length past
 the cut. Where a clip has no frames there (its file used to the last frame,
 or from the first) that edge frame holds for the rest, as in Premiere and
 Filmora, and the edit's warnings say how long; trim the clip for real
 motion instead. On its own at an overlay's tail (`fromClipID` only), a push
-or slide moves the overlay off screen and the tracks below show where it
-was, as in Filmora (a B-roll pushed out upwards, leaving Mike playing
-below); at a head (`toClipID` only) it comes in. On audio tracks every
+moves the overlay off screen and the tracks below show where it was, as in
+Filmora (a B-roll pushed out upwards, leaving Mike playing below); a slide
+there doesn't move it, so use a push. At a head (`toClipID` only) a push or
+slide brings it in. On audio tracks every
 transition is a crossfade, and sound past a file's ends is silence. Default
 lengths are Mike's usual ones from Filmora (`tandem effects` lists them:
 push and slide 0.7 s, cut slide 0.57 s, wipe 0.6 s, dissolve and zoom
@@ -356,7 +359,8 @@ push and slide 0.7 s, cut slide 0.57 s, wipe 0.6 s, dissolve and zoom
 A transition can carry a sound effect: an ordinary clip on SFX (the first
 free SFX track), so Mike sees it and can nudge, trim or turn it down, tied
 to the transition by its `soundClipID`. `addTransition` returns the
-transition's ID, then the sound clip's. The sound keeps its distance from
+transition's ID, then the sound clip's (with a new SFX track's ID between
+them when it had to make one). The sound keeps its distance from
 the transition's middle (the cut, for one between two clips, where a push
 or wipe moves fastest), so a swoosh stays on the cut whatever the length:
 rolling the cut, rippling the take or moving both clips takes it along,
@@ -409,7 +413,8 @@ or `audio.effects.<effectID>.<param>`; give the effect an `id` in
 `audio.gainDB` keyframes take the place of the clip's `audio.gainDB` while
 they exist: the clip's own gain is ignored, not added. The `normalizeTo`
 levelling still applies underneath, and fades and crossfades multiply on
-top. The gain moves in dB between keyframes, sampled about every 50 ms, so
+top. The gain moves in dB between keyframes, sampled about every 50 ms (at
+most 24 points between two keyframes), so
 a linear ramp from -31 to -20 dB sounds even. To duck music under a line,
 key the bed's gain at its usual level either side and lower in between.
 

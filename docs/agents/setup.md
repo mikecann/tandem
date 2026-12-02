@@ -27,9 +27,12 @@ credited to you. Without it they show up as `cli`.
 
 Output is plain text for reading. Add `--json` to any command for the JSON
 result ([json-output.md](json-output.md) has the shapes). Errors go to
-standard error with exit code 1 (2 for usage mistakes); with `--json` the
-error is printed on standard output as `{"error": {...}}` and the exit code
-is still 1. If you pipe `--json` into another program, check the pipeline's
+standard error with exit code 1; with `--json` the error is printed on
+standard output as `{"error": {...}}` and the exit code is still 1. Usage
+mistakes (an unknown option, a missing argument) exit 2 with plain text on
+standard error, even with `--json`. `check`, `validate`, `wait`,
+`transcribe` and `sync --check` also exit 1, with their normal result, when
+they find a problem or time out. If you pipe `--json` into another program, check the pipeline's
 status (`set -o pipefail`) or the output's `error` key, since a pipe reports
 the last program's exit code.
 
@@ -223,8 +226,9 @@ project, or to use it from anywhere:
 claude mcp add --scope user tandem -- ~/Applications/Tandem.app/Contents/MacOS/tandem mcp --project "/Users/m5-mike/dev/convex/convex-videos/decision-models/Decision Models.tandem"
 ```
 
-Every tool also takes a `project` argument, so one server can work on any
-project. Edits are credited to the client's name (`claude`, `codex`) unless
+Every tool that reads or edits a project also takes a `project` argument,
+so one server can work on any project (the asset library's search, show,
+generate and providers, and `segments_list`, don't take one). Edits are credited to the client's name (`claude`, `codex`) unless
 `--author` or `$TANDEM_AUTHOR` says otherwise.
 
 For Codex, in `~/.codex/config.toml`:
@@ -236,9 +240,10 @@ args = ["mcp"]
 ```
 
 The tools mirror the operations: `status`, `timeline`, `media`,
-`transcript`, `transcribe`, `search`, `pauses`, `tighten`, `join`,
+`transcript`, `transcribe`, `search`, `pauses`, `tighten`, `cut`, `join`,
 `captions`, `short`, `cards`, `apply`, `undo`, `redo`, `history`, `diff`,
-`restore`, `clips`, `validate`, `check`, `sync`, `comments`, `frame`, `frames`, `screenshot`, `clip`,
+`restore`, `clips`, `validate`, `check`, `sync`, `comments`, `claims`,
+`handback`, `frame`, `frames`, `screenshot`, `clip`,
 `export`, `archive`, `relink`, `loudness`, `watch`, `wait` and `effects`,
 plus the asset library's `assets_search`, `assets_show`, `assets_use`,
 `assets_credits`, `assets_generate` and `assets_providers`, and the saved
@@ -276,7 +281,10 @@ curl -s -N -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/v1/watch"
   (the app refuses it).
 - Errors are `{"error": {"code": "...", "message": "..."}}` with a matching
   status: 400 bad request, 401 token, 404 not found, 409 conflict (stale
-  revision, overlap, locked, nothing to undo), 501 not built yet.
+  revision, overlap, locked, nothing to undo), 501 not built yet, 503
+  unavailable or interrupted (the app went away mid-call, so an edit may
+  have been applied: check `history`), 500 anything else. A stale
+  revision's error also has the current `revision`.
 
 ## Code mode (the SDK)
 

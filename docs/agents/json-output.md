@@ -2,10 +2,17 @@
 
 The shapes of the `--json` results you'll read most (timeline, media, transcript, wait, status, claims, history, diff, clips, restore, apply, cut), and which fields can be missing.
 
-A `--json` result is an object, and the project's `revision` is in it.
+A `--json` result is an object, and most carry the project's `revision`.
+`wait`, `frame`, `frames`, `screenshot`, `clip`, `export`, `loudness`,
+`effects`, `rounds`, `waiting` and the asset and segment commands don't, nor
+does `check` when it has nothing to fix. `rename --json` is
+`{"from", "to", "name"}` and `separate --json` is a list.
 A field marked `?` can be missing (or `null`), so read it with a default
 (`clip.get("video")` in Python, not `clip["video"]`). Errors are
-`{"error": {...}}` on standard output with exit code 1.
+`{"error": {...}}` on standard output with exit code 1. Usage mistakes exit
+2 with plain text on standard error, even with `--json`, and `check`,
+`validate`, `wait`, `transcribe` and `sync --check` exit 1 with their normal
+result when they find a problem or time out.
 
 ## timeline
 
@@ -48,11 +55,15 @@ Clip:  {"id", "start", "duration", "sourceStart", "speed", "enabled", "freezeFra
 {"revision": 4, "added": ["med_..."],          // what --refresh added, usually []
  "items": [{"id", "path", "kind", "role", "hasVideo", "hasAudio", "clips", "exists",
             "duration"?, "width"?, "height"?, "frameRate"?, "takeID"?, "takeOffset"?,
-            "analysis": {"transcript": {"state", "progress"?, "message"?}, "loudness": ..., "waveform": ..., "proxy": ..., "thumbnails": ...}}]}
+            "analysis": {"transcript"?: {"state", "progress"?, "message"?}, "loudness"?: ..., "waveform"?: ..., "proxy"?: ...,
+                         "thumbnails"?: ..., "matte"?: ..., "isolatedVoice"?: ..., "converted"?: ...}}]}
 ```
 
 `clips` is how many timeline clips use the file, and `state` is `ready`,
-`queued`, `running`, `failed`, `cancelled` or `none`.
+`queued`, `running`, `failed`, `cancelled` or `none`. Each `analysis` key is
+there only where it applies (`transcript`, `loudness` and `waveform` need
+sound, `proxy` a video, `matte` and `isolatedVoice` a camera take,
+`converted` a file macOS can't decode), so read them with a default.
 
 ## transcript
 
@@ -76,8 +87,8 @@ has `revision`, `applied`, `files` and `headless`):
  "pending": [...]}                             // what's still going after a timeout
 ```
 
-`state` is `ready` (`done` for a job) or `failed` when finished, and
-`waiting`, `queued` or `running` when not. `words` is a ready transcript's
+`state` is `ready` (`done` for a job), `failed` or `cancelled` when
+finished, and `waiting`, `queued` or `running` when not. `words` is a ready transcript's
 word count, 0 when there's no speech.
 
 ## status
@@ -104,7 +115,8 @@ and he hasn't watched yet, in timeline order (see `handback` below).
 {"revision": 155, "recorded"?: 3,
  "notes": [{"id", "author", "date", "revision", "start", "end", "name", "note"?, "question",
             "comments": [{"id", "time", "text"}]}],  // timeline order
- "answered"?: 2, "unmatched"?: ["deadAir at 01:00.000"], "overruled"?: ["whiteBlock at 01:08.300: why"], "unchecked"?: "why"}
+ "answered"?: 2, "unmatched"?: ["deadAir at 01:00.000"], "overruled"?: ["whiteBlock at 01:08.300: why"], "unchecked"?: "why",
+ "warnings"?: ["..."]}
 ```
 
 `recorded` is how many were just handed back; without notes in the
@@ -113,7 +125,9 @@ Mike's comments in or within 2 s of the stretch: his answer, when it was
 a question. `answered` is how many of the checks' notes your `reasons`
 answered, `unmatched` the reasons that matched none, `overruled` the
 problems your reasons called false alarms (tell Mike which), and
-`unchecked` the reason you handed back without the checks.
+`unchecked` the reason you handed back without the checks. `warnings` says
+when Mike won't see it: the app doesn't have the project open, or it's an
+older build than the one installed.
 
 ## claims
 
@@ -181,8 +195,8 @@ clip that only moved along its track.
 
 `tandem apply --json` gives `{"revision", "label", "author", "createdIDs",
 "added", "changed", "removed", "duration", "warnings", "dryRun",
-"repeated"}`; `createdIDs` lists new clips, tracks, transitions and markers
-in the order the commands made them.
+"repeated"}`; `createdIDs` lists new clips, tracks, transitions, effects and
+markers in the order the commands made them.
 
 `tandem check --cuts --json` has `commands` (the fixes, latest first) and
 `revision`. Each problem's `cut` has `clipID`, `edge`, `margin` (dB under
@@ -228,8 +242,9 @@ and a `doubleJump`'s the `updateClip` that runs the shot out to the cut
 needed), with `moreFixes` for copies of the shot that move with it. A
 `doubleJump` problem's `clipIDs` are the shot, or for a camera flash both
 shots, and `frames` how many frames of the take show. `commands` has the
-double jumps' patches first, then the `pictureOffVoice` slips, then the
-holds latest first (a hold splits the clip a slip would move). With
+double jumps' patches first, then the holds latest first, then the
+`pictureOffVoice` slips (a hold is kept by media time, so it stays on the
+flash through the slip). With
 `--cuts`, `commands` leaves out `putBack` fixes: each is on its problem's
 `cut.fix` to apply on its own.
 
@@ -243,7 +258,7 @@ holds latest first (a hold splits the clip a slip would move). With
  "cuts": [{"asked", "text", "start", "end", "status": "cut" | "kept", "before", "after", "falseStart", "fillers"?,
            "cut"?: {"start", "duration"}, "mediaID"?, "mediaStart"?, "mediaEnd"?, "keptBefore"?, "keptAfter"?,
            "startEdge"?: {"verdict", "margin"}, "endEdge"?: {"verdict", "margin"},
-           "broughtBack"?, "missed"?, "reason"?, "problem"?, "problemEdge"?}]}   // in the order asked, then fillers
+           "broughtBack"?, "missed"?, "quiet"?, "reason"?, "problem"?, "problemEdge"?}]}   // in the order asked, then fillers
 ```
 
 `cuts` has one entry per stretch asked for. `start` and `end` are the
@@ -259,7 +274,9 @@ A `kept` stretch has a `reason`, and a `problem` (`fluent`, `runsOn`,
 `end`) when the sound was read. `broughtBack` is the words a false start
 brings back. `missed` is sound in the stretch (or within 0.3 s of it) that
 no transcript word claims and the cut keeps, because cutting it would cut
-a word that stays too: listen there.
+a word that stays too: listen there. `quiet` is true when the words were
+too quiet to find in the sound (or there were none), so it was cut in the
+quiet round them: listen there too.
 
 With `fillers: true`, the fillers come after the stretches asked for, in
 timeline order, each entry one stretch: `"um"`, or `"um + uh"` for fillers

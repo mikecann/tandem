@@ -72,7 +72,7 @@ public struct CutRequest: ServiceCall {
         to = try c.decodeTime(.to)
         protect = try c.decodeTimes(.protect)
         falseStart = try c.decodeIfPresent(Bool.self, forKey: .falseStart)
-        lead = try c.decodeIfPresent(Double.self, forKey: .lead)
+        lead = try c.decodeSeconds(.lead)
         apply = try c.decodeIfPresent(Bool.self, forKey: .apply)
         label = try c.decodeIfPresent(String.self, forKey: .label)
         author = try c.decodeIfPresent(String.self, forKey: .author)

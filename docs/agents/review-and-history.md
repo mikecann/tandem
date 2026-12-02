@@ -185,11 +185,12 @@ their own beside it, and reports, with the clips on screen there:
     technical video ([B-roll](broll-and-titles.md#show-what-he-says-the-proof-list)).
   - mid-sentence pauses (`midSentencePause`): a pause of 0.5 s or more
     (up to 3 s, past which it's a beat for something on screen) in the
-    middle of a sentence or after a comma. Its length is the longer of the
-    transcript's gap and the quiet `tandem pauses` hears, since a breath in
-    it is part of the pause to Mike ("using. | The latest" on the Convex
-    Auth v2 video was 0.65 s, 0.18 s of it quiet); with less than 0.5 s
-    quiet it needs 0.6 s between the words. What a pause follows goes by
+    middle of a sentence or after a comma. Its length is the silence from
+    where his voice stops to where it starts again, since a breath in it is
+    part of the pause to Mike ("using. | The latest" on the Convex Auth v2
+    video was 0.65 s, 0.18 s of it quiet). Where the sound can't be read,
+    it's the longer of the transcript's gap and the quiet, and with less
+    than 0.5 s quiet it needs 0.6 s between the words. What a pause follows goes by
     the words as well as the punctuation, since Bark's full stops slip in
     Mike's fast runs: a full stop after a word no sentence ends on ("the",
     "and", "it's"), or after a preposition that isn't stranded ("from
@@ -269,10 +270,14 @@ their own beside it, and reports, with the clips on screen there:
 Run `tandem check --changed` before handing an edit back: it checks only
 what agents changed that's waiting for Mike's review, half a second either
 side. It exits 1 when it finds a problem; notes never fail it. `--quick`
-skips rendering, so it only finds gaps, soft pictures, slivers, double
-jumps, swells off their cards, PiP that isn't Mike's usual, how a Short
-opens, talk cut, little B-roll, bare claims, mid-sentence pauses and faces waiting to talk, and nothing that needs the screen recordings scanned (page changes,
-low frame rates).
+skips rendering. It finds what's read from the timeline, the transcript or
+the take's sound: gaps, soft pictures, slivers, double jumps, the same shot
+twice, picture off the voice, unlevelled clips, swells off their cards, PiP
+that isn't Mike's usual, how a Short opens, talk cut, little B-roll, bare
+claims, mid-sentence and long pauses, faces waiting to talk and the outro
+notes. It doesn't find what needs frames rendered (black frames, flickers,
+keys, white blocks, dead air) or the screen recordings scanned (page
+changes, low frame rates).
 
 Every check is kept in the edit history (`tandem history` lists it): the
 revision it read, what it looked at, how, its problem count and its notes.
@@ -299,6 +304,7 @@ Notes (not problems):
   13:34.380-13:35.180  Dead air: 0.80 s with nothing said, no sound effect or music swell, and a still picture (after "is called the committer."). Cut it, or keep it if the pause earns it.  On: clip_nyc6dj73 2026-10-02_110856-camera, clip_5z5qpmkz 2026-10-02_110856-screen
   13:44.650-13:45.467  Dead air: 0.82 s with nothing said, no sound effect or music swell, and a still picture (after "one at a time."). Cut it, or keep it if the pause earns it.  On: clip_p8v54ivp 2026-10-02_110856-camera, clip_cmqvrmad 2026-10-02_110856-screen
   13:45.467-13:45.633  Page change inside a clip, with no transition: 18% of the screen recording changes at once, then holds. If it's a new page, push it: freeze 0.35 s either side and push between the freezes.  On: clip_huxupr6f 2026-10-02_110856-screen
+Fix each note, or say why it stays when you hand back: --reason "<kind> <time> <why>" (deadAir 13:34.380; deadAir 13:44.650; pageChange 13:45.467).
 ```
 
 ### Clipped words at cuts (`--cuts`)
@@ -423,6 +429,7 @@ Checked 00:00.000-01:00.000 (4 cut edges) in 0.1 s: 1 problem:
   00:30.000  Clipped word at the end of clip_voc1: the voice runs on 0.12 s past the cut; the clip's last 25 ms is at speech level. Trim the end 0.167 s later, into the pause after it.  On: clip_voc1 take1-camera, clip_voc2 take1-camera
 Notes (not problems):
   00:42.500  Marginal join at the end of clip_voc2: the clip's last 25 ms is 12.8 dB under the speech (clean is 15 or more, clipped under 9). Listen to it with tandem clip.  On: clip_voc2 take1-camera, clip_voc3 take1-camera
+Fix each note, or say why it stays when you hand back: --reason "<kind> <time> <why>" (marginalJoin 00:42.500).
 Fix: tandem apply --expect 7 --label "Move clipped cuts into pauses" '[{"trim":{"clipID":"clip_voc1","edge":"end","ripple":true,"to":30.166667}}]'
 ```
 
@@ -661,7 +668,7 @@ tandem handback '[
   {"at": "2:45", "to": "3:10", "name": "Angles: ten zooms became two here",
    "note": "The busiest stretch; if it reads OK the rest will"},
   {"at": "1:12", "to": "1:16", "name": "Title 1 of 6: Where do we start?"},
-  {"at": "27:12", "to": "27:18", "name": "Wikipedia's OLTP page over the 1970s aside"},
+  {"at": "27:12", "to": "27:18", "name": "Wikipedia's OLTP page over the 1970s"},
   {"at": "38:24", "name": "Keep the twenty dollar plan line?", "note": "Pro is $25 now", "question": true}
 ]'
 tandem handback                              # next round: what he hasn't watched, with any comment he left beside one

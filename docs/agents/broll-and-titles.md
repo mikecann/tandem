@@ -99,8 +99,9 @@ each takes. Any other name is turned away, since it would draw nothing.
 
 The presets are `label` (a plain label like VS), `callout` (a punchy boxed
 callout like 14 TIPS), `sectionHeader` (a small accent line over a big
-title), `version` (a release video's version number) and `caption` (word
-by word captions); the schema's `preset` field lists them too.
+title), `version` (a release video's version number), `caption` (word
+by word captions) and `plainCaption` (plain white word captions with no
+highlight); the schema's `preset` field lists them too.
 
 The preset gives the look. A clip's `style` holds only what it changes
 (`font`, `size`, `weight`, `color`, `strokeColor`, `strokeWidth`,
@@ -126,8 +127,8 @@ is installed with `tandem assets use fontsource:<name>` ([assets.md](assets.md))
 
 ## Add a section card
 
-Mike's section card is one clip, the built-in `sectionCard` graphic, about
-three seconds between the cold open, the intro and each section. Convex's
+Mike's section card is one clip, the built-in `sectionCard` graphic, 4 to
+7 s long, between the cold open, the intro and each section. Convex's
 yellow, red and purple bands sweep across to wipe it in; the dark card holds
 a number chip, the title (Anton, upper case) with a yellow text cursor
 blinking after its last letter, a letter-spaced subtitle and progress bars

@@ -133,7 +133,7 @@ extension TandemService {
         var target = URL(fileURLWithPath: name, relativeTo: folder).standardizedFileURL
         if target.pathExtension != ProjectFile.fileExtension { target.appendPathExtension(ProjectFile.fileExtension) }
         if FileManager.default.fileExists(atPath: target.path) {
-            throw ServiceError(.invalid, "\(target.lastPathComponent) is already there, and the short never replaces a file. Open that one, or give the copy another name (`tandem short --copy -o \"<Name> Short v2.tandem\"`).")
+            throw ServiceError(.invalid, "\(target.lastPathComponent) is already there, and the short never replaces a file. Open that one, or give the copy another name (`tandem short --copy -o \"<Name> Short v2.tandem\" --apply`).")
         }
         let copy = ProjectCoordinator(project: project)
         result.commands.append(.adoptFormat(format: format.id))
