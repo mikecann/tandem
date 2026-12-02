@@ -42,11 +42,10 @@ While working on Tandem itself, `swift build --package-path .` builds it at
   credited to you. Without it they show up as `cli`.
 - Output is plain text for reading; `--json` on any command gives the JSON
   result ([JSON output](#json-output)). Errors exit 1; with `--json` the
-  error is `{"error": {...}}` on standard output. Usage mistakes exit 2
-  with plain text on standard error, even with `--json`. `check`,
-  `validate`, `wait`, `transcribe` and `sync --check` also exit 1, with
-  their normal result, when they find a problem or time out. When you pipe
-  `--json`, use `set -o pipefail` or check the `error` key.
+  error is `{"error": {...}}` on standard output; usage mistakes exit 2. `check`, `validate`, `wait`,
+  `transcribe` and `sync --check` exit 1 with their result when they find
+  a problem or time out. When you pipe `--json`, use `set -o pipefail` or
+  check the `error` key.
 - When the Tandem app has the project open, every command goes through the
   app, so your edits appear in front of Mike as you make them. When it's
   closed, each command opens the file, edits, saves and lets go. `tandem
@@ -60,8 +59,7 @@ While working on Tandem itself, `swift build --package-path .` builds it at
   `tandem media` or `tandem status` in a sleep loop.
 - MCP: `claude mcp add tandem -- ~/Applications/Tandem.app/Contents/MacOS/tandem mcp`.
   The tools mirror the CLI commands and take the same arguments, plus
-  `project` (not the asset library's search, show, generate and providers,
-  or `segments_list`) and `json: true`; the `apply` tool's input schema
+  `project` (on most) and `json: true`; the `apply` tool's input schema
   describes every edit command.
 - HTTP: the app (or `tandem serve`) listens on 127.0.0.1; the port and a
   bearer token are in `<video folder>/.tandem/<name>.lock`. `POST
@@ -109,10 +107,9 @@ the call but before it answered, so an edit may have been applied: check
 `tandem history` before sending it again.
 
 **Restarts.** You can keep working while Tandem restarts (a new build going
-in). When it quits, calls it's already running get up to 2 seconds to
-answer, which is plenty for an edit; a longer read (`check`, `frames`) is
-sent again once the project is open, and an export keeps the app from
-quitting until it's done.
+in). When it quits, calls it's already running get 2 seconds to answer; a
+longer read (`check`, `frames`) is sent again once the project is open, and
+an export keeps the app open until it's done.
 Commands sent while it's closing or opening the project again wait for it,
 up to 90 seconds, and say so on stderr after a couple of seconds. While it's
 closed they edit the file directly. `tandem watch`, with or without
@@ -304,10 +301,7 @@ and the rest in full.
 
 ### JSON output
 
-A `--json` result is an object, and most carry the project's `revision`
-(not `wait`, `frame`, `frames`, `clip`, `export`, `loudness` or `effects`,
-nor `check` with nothing to fix; [agents/json-output.md](agents/json-output.md)
-has the rest). Fields
+A `--json` result is an object, most with the project's `revision`. Fields
 can be missing (`video`, `audio`, `name`, `linkGroup` on a clip), so read
 them with a default. `timeline --json` has `videoTracks` (bottom to top)
 and `audioTracks`, not one `tracks`. [agents/json-output.md](agents/json-output.md)
