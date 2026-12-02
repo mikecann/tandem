@@ -29,9 +29,9 @@ Every operation with its CLI command, HTTP endpoint and MCP tool, archiving a fi
 | clips | `tandem clips [--track] [--from] [--to] [--media] [--ids]` | `POST /v1/clips {"track", "from", "to", "media", "ids"}` | `clips` |
 | validate | `tandem validate` | `POST /v1/validate` | `validate` |
 | check | `tandem check [--changed] [--quick \| --cuts]` | `POST /v1/check {"from", "to", "changed", "quick", "cuts"}` | `check` |
-| comments | `tandem comments` | `POST /v1/comments` | `comments` |
+| comments | `tandem comments [resolve <id>... \| resolve --all]` | `POST /v1/comments` | `comments` |
 | claims | `tandem claims [--markdown <file.md>]` | `POST /v1/claims {"markdown"}` | `claims` |
-| handback | `tandem handback [<json list> \| --at --name [--to] [--note]] [--reason]... [--unchecked]` | `POST /v1/handback {"notes", "reasons", "unchecked"}` | `handback` |
+| handback | `tandem handback [<json list> \| --at --name [--to] [--note] [--question]] [--reason]... [--unchecked]` | `POST /v1/handback {"notes", "reasons", "unchecked"}` | `handback` |
 | frame | `tandem frame <time> -o out.png` | `POST /v1/frame {"time", "output"}` | `frame` (image) |
 | frames | `tandem frames <time>... [--every] [--from] [--to] -o sheet.png` | `POST /v1/frames {"times", "every", "from", "to", "width", "output"}` | `frames` (image) |
 | screenshot | `tandem screenshot [-o out.png]` | `POST /v1/screenshot` | `screenshot` (app only) |

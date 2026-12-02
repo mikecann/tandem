@@ -310,7 +310,7 @@ final class CutFillersTests: XCTestCase {
     /// `lead` is a time like any other, as tighten's is: seconds or mm:ss.mmm.
     func testLeadTakesMinutesAndSeconds() throws {
         let decode = { (json: String) in try JSONDecoder().decode(CutRequest.self, from: Data(json.utf8)) }
-        XCTAssertEqual(try XCTUnwrap(decode(#"{"fillers": true, "lead": "00:00.200"}"#).lead), 0.2, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(decode(#"{"fillers": true, "lead": "01:02.200"}"#).lead), 62.2, accuracy: 1e-6)
         XCTAssertEqual(try XCTUnwrap(decode(#"{"fillers": true, "lead": 0.2}"#).lead), 0.2, accuracy: 1e-6)
     }
 }

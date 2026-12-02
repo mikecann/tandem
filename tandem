@@ -5,7 +5,8 @@ set -euo pipefail
 # `tandem app [project.tandem]` opens the editor, `tandem url "..."` sends
 # it a tandem:// link and `tandem quit-app` quits it (its projects save).
 # `tandem restart-app` builds a debug Tandem from this checkout, installs it
-# over the app and reopens it; `tandem setup` builds and installs the
+# over the app and reopens it (it refuses, exit 3, while an export or review
+# clip runs); `tandem setup` builds and installs the
 # release app. Anything else goes to the tandem command inside the app
 # bundle (run `tandem help`).
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
