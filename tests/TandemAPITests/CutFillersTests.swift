@@ -306,4 +306,11 @@ final class CutFillersTests: XCTestCase {
         XCTAssertTrue(plan.commands.isEmpty)
         XCTAssertTrue(plan.readableText.hasPrefix("No fillers to cut"), plan.readableText)
     }
+
+    /// `lead` is a time like any other, as tighten's is: seconds or mm:ss.mmm.
+    func testLeadTakesMinutesAndSeconds() throws {
+        let decode = { (json: String) in try JSONDecoder().decode(CutRequest.self, from: Data(json.utf8)) }
+        XCTAssertEqual(try XCTUnwrap(decode(#"{"fillers": true, "lead": "00:00.200"}"#).lead), 0.2, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(decode(#"{"fillers": true, "lead": 0.2}"#).lead), 0.2, accuracy: 1e-6)
+    }
 }
