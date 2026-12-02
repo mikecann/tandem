@@ -591,8 +591,9 @@ public struct TightenRequest: ServiceCall {
     /// Mike's rules (`TranscriptTools.mikeRules`); the other fields override them.
     public var mike: Bool?
     /// Cut by volume, as Mike's old Filmora silence detection did
-    /// (`VolumeTightening`): every silence of at least `min` (0.5 s) under
-    /// `threshold` (-35 dB) keeps `buffer` (0.4 s) at each end. Not with
+    /// (`VolumeTightening`): every silence of at least `min` (0.3 s) under
+    /// `threshold` (-35 dB) keeps a gap by its kind (`kinds`), a topic
+    /// pause twice `buffer` (0.4 s). Not with
     /// the transcript's keeps (`keep`, `sentence`, `comma`, `mid`, `midMin`,
     /// `mike`) or `widen`.
     public var filmora: Bool?

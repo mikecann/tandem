@@ -11,8 +11,9 @@ public struct CheckRequest: ServiceCall {
     public var to: Time?
     /// Only the stretches agents changed that wait for Mike's review.
     public var changed: Bool?
-    /// Only the checks that need no rendering: gaps, soft pictures, slivers
-    /// and double jumps.
+    /// Only the checks that need no rendering: what's read from the
+    /// timeline, the transcript or the take's sound (`QualityCheck.problems`
+    /// without frames), with no dead air, page changes or low frame rates.
     public var quick: Bool?
     /// Only the cuts on the speech tracks: does the voice run right up to
     /// one (a clipped word)? Reads the files' sound, renders nothing.
@@ -94,9 +95,10 @@ public struct CheckResult: Codable, Sendable {
     /// that move each clipped edge into its pause, latest first (never a
     /// `putBack`, which brings cut words back and is offered on its own);
     /// otherwise the `updateClip` that runs each double jump's shot out to
-    /// its cut, then the `slip` that puts each picture back on its voice,
-    /// then a `holdFrame` for each flicker it can tell the picture of,
-    /// latest first. Pass them to `apply` with `revision`.
+    /// its cut, then a `holdFrame` for each flicker it can tell the picture
+    /// of, latest first, then the `slip` that puts each picture back on its
+    /// voice (`QualityCheck.commands(fixing:)`). Pass them to `apply` with
+    /// `revision`.
     public var commands: [EditCommand]
     /// The revision the check read, for `commands`.
     public var revision: Int?

@@ -151,7 +151,7 @@ waiting. `tandem check` notes each join where the camera shows him for
 more than 0.1 s before he speaks (`faceWaits`), and this rolls them:
 
 ```bash
-tandem tighten --lead-only                    # every join, its wait and its roll
+tandem tighten --lead-only                    # the joins it rolls, and any that wait but can't
 tandem tighten --lead-only --apply
 tandem check --quick                          # B-roll edges that sat on the old cuts
 ```
@@ -256,11 +256,10 @@ more of quiet, full band and above 4 kHz alike; a word the transcript has
 0.2 s late still lands on the right side of it.
 
 Between sentences, round a false start and at the take's start, the join
-keeps 0.8 s, what Filmora left when Mike deleted a retake's clip (its 0.4 s
-softening buffer each side), so it matches the pauses `tighten --filmora`
-leaves. A cut that's only fillers, or one after a comma or mid-sentence,
-keeps the pause Mike's tighter rules would (0.12 s after a comma, 0.08 s
-mid-sentence, by the word before the cut). That pause goes on the end of
+keeps 0.4 s, a sentence's pause in the same train of thought, as `tighten
+--filmora` leaves for a `sentence` pause. A cut that's only fillers, or one
+after a comma or mid-sentence, keeps the pause Mike's tighter rules would
+(0.12 s after a comma, 0.08 s mid-sentence, by the word before the cut). That pause goes on the end of
 the clip before the cut, at least 0.03 s after its word, and the clip after
 starts `--lead` (0.05 s) before its first word ([Where a join's pause
 goes](#where-a-joins-pause-goes)); neither edge goes closer than 0.03 s to
@@ -289,8 +288,8 @@ place edges by. Asked for as a phrase or a range, they're cut in the quiet
 round them: from the pause after the last word that stays before them to
 the pause before the next, and the plan says so (`quiet`) so you listen
 to it. A pause that runs to the start of what the clip plays (the take's
-start, or a join) is cut from there, keeping the whole pause before the
-word after, and one running to the clip's end is cut to it. Fillers found
+start, or a join) is cut from there, and the join's whole keep goes before
+the word after; one running to the clip's end is cut to it. Fillers found
 with `--fillers` that aren't heard are still left in ("not heard in the
 sound"): cutting them would only tighten a pause, which is tighten's job.
 
@@ -375,7 +374,7 @@ tandem sync 0.08 --default                   # also what new camera takes get
 tandem sync --check                          # measure it: voice against lips on each file
 ```
 
-A webcam's picture lags its microphone (Mike's by about 75 ms), so lips
+A webcam's picture lags its microphone (Mike's by about 80 ms), so lips
 and voice drift apart. A file's `pictureDelay` makes every clip of it show
 its picture that much later in the file, in the app, frames, review clips,
 `check` and exports. The sound, the cuts and the transcript's word times

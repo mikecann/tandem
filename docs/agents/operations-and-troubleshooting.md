@@ -15,6 +15,7 @@ Every operation with its CLI command, HTTP endpoint and MCP tool, archiving a fi
 | search | `tandem search "<phrase>"` | `POST /v1/search {"phrase"}` | `search` |
 | pauses | `tandem pauses [--min]` | `POST /v1/pauses {"min"}` | `pauses` |
 | tighten | `tandem tighten [--mike] [--sentence] [--comma] [--mid] [--mid-min] [--min] [--keep] [--protect] [--widen] [--apply]` | `POST /v1/tighten {"mike", "sentence", "comma", "mid", "midMin", "min", "keep", "protect", "widen", "apply"}` | `tighten` |
+| cut | `tandem cut "<phrase>"... [--at]... [--range]... [--fillers] [--false-start] [--lead] [--apply]` | `POST /v1/cut {"remove", "fillers", "from", "to", "protect", "falseStart", "lead", "apply"}` | `cut` |
 | join | `tandem join [--from] [--to] [--apply]` | `POST /v1/join {"from", "to", "apply"}` | `join` |
 | captions | `tandem captions [--from] [--to] [--max-words] [--y] [--apply]` | `POST /v1/captions {"from", "to", "words", "y", "apply"}` | `captions` |
 | short | `tandem short [--apply]` | `POST /v1/short {"apply"}` | `short` |
@@ -28,10 +29,12 @@ Every operation with its CLI command, HTTP endpoint and MCP tool, archiving a fi
 | clips | `tandem clips [--track] [--from] [--to] [--media] [--ids]` | `POST /v1/clips {"track", "from", "to", "media", "ids"}` | `clips` |
 | validate | `tandem validate` | `POST /v1/validate` | `validate` |
 | check | `tandem check [--changed] [--quick \| --cuts]` | `POST /v1/check {"from", "to", "changed", "quick", "cuts"}` | `check` |
+| comments | `tandem comments` | `POST /v1/comments` | `comments` |
 | claims | `tandem claims [--markdown <file.md>]` | `POST /v1/claims {"markdown"}` | `claims` |
+| handback | `tandem handback [<json list> \| --at --name [--to] [--note]] [--reason]... [--unchecked]` | `POST /v1/handback {"notes", "reasons", "unchecked"}` | `handback` |
 | frame | `tandem frame <time> -o out.png` | `POST /v1/frame {"time", "output"}` | `frame` (image) |
 | frames | `tandem frames <time>... [--every] [--from] [--to] -o sheet.png` | `POST /v1/frames {"times", "every", "from", "to", "width", "output"}` | `frames` (image) |
-| screenshot | | `POST /v1/screenshot` | `screenshot` (app only) |
+| screenshot | `tandem screenshot [-o out.png]` | `POST /v1/screenshot` | `screenshot` (app only) |
 | clip | `tandem clip <start> <end> -o out.mp4 [--tracks] [--audio-only]` | `POST /v1/clip {"start", "end", "tracks", "audioOnly"}` | `clip` |
 | export | `tandem export [--preset] -o out.mp4 [--unreviewed]` | `POST /v1/export {"preset", "output", "unreviewed"}` | `export` |
 | archive | `tandem archive [<project>] [--to <folder>] [--with-cache] [--dry-run]` | `POST /v1/archive {"to", "withCache", "dryRun"}` | `archive` |
@@ -200,7 +203,7 @@ still when it's beside it. It's one undo step.
   uses it straight away. For a font Fontsource doesn't have, search with
   `tandem assets search "<name>" --kind font --online`, or pick another
   font for those titles.
-- **"This project was saved by a newer Tandem (schema 2)"**: an older
+- **"This project was saved by a newer Tandem (schema N)"**: an older
   build opened a project a newer one saved. Usually the Tandem app is
   still running from before the latest build was installed (restart.sh
   won't stop it while an export or review clip renders), and the CLI, in
@@ -210,8 +213,8 @@ still when it's beside it. It's one undo step.
   what's open, and refuses while an export renders) and open the project
   again; if some are, he clicks "Reopen to update" in its status bar.
   An app with this fix reopens on the new build itself when nothing else
-  is open. Schema 2 is the one where a title's own style always wins over
-  its preset.
+  is open. Schema 2 made a title's own style win over its preset; schema 3
+  keeps blurs on what they hide through later edits.
 - **`open in: nothing else` after `open "<name>.tandem"`**: the app
   didn't take the project. Give it a few seconds, then look at the
   warnings in `tandem status` (an older app build, above) before handing

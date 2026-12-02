@@ -354,7 +354,7 @@ extension CommandSchema {
     ])
 
     static let graphicContent = S.object([
-        "template": S.string("sectionCard (built in: Mike's section card), or a template like remotion:BarChart."),
+        "template": S.string("sectionCard (Mike's section card), the only graphic Tandem draws. Any other template draws nothing, and the render warns."),
         "props": S.map(S.ref("ParamValue"), "A sectionCard takes title, subtitle, number (like \"01\"), total (sections, for the progress bars; 0 hides them), kicker (\"Section\" or \"Tip\", shown as SECTION 1 OF 3), cursor (false turns off the text cursor blinking after the title; on by default), and colours accent (first band, chip, subtitle, lit bars, cursor), band2, band3 and background. Missing words are left off; colours default to Convex's yellow, red and purple on #141418."),
         "propsJSON": S.string()
     ], required: ["template"])
@@ -673,8 +673,8 @@ extension CommandSchema {
         ),
         Entry(
             command: .blade,
-            summary: "Cuts clips at a time. With clipIDs only those clips (and their linked partners); otherwise every clip under the time on the given tracks, or on all targeted tracks. A clip cut earlier in the same batch is followed to the piece of it at the time, and a clip with nothing at the time fails, saying where it is.",
-            arguments: S.object(["at": S.time(), "trackIDs": S.tracks("Only these tracks."), "clipIDs": S.ids("Only these clips. Blading one clip at several times in a batch works in any order.")], required: ["at"]),
+            summary: "Cuts clips at a time, with the clips linked to them. With clipIDs only those clips; otherwise every clip under the time on the given tracks, or on all targeted tracks. A clip cut earlier in the same batch is followed to the piece of it at the time, and a clip with nothing at the time fails, saying where it is.",
+            arguments: S.object(["at": S.time(), "trackIDs": S.tracks("Only clips on these tracks, and the clips linked to them."), "clipIDs": S.ids("Only these clips. Blading one clip at several times in a batch works in any order.")], required: ["at"]),
             example: #"{"blade": {"at": 12.5}}"#
         ),
         Entry(

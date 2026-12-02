@@ -95,7 +95,8 @@ rounds up.
 4. **Check.** `tandem check --changed` before you hand back (Tandem
    enforces it: `tandem handback` refuses until a rendering check, and
    `check --changed --cuts --listen` if you cut the take, ran since your
-   last edit with no problems, and says what to run). It renders
+   last edit and every problem and note they left is fixed or answered,
+   and says what to run). It renders
    what you changed and finds black frames, flickers, green screen that
    didn't key, white blocks and double jumps (B-roll a few frames off a
    camera cut). A flicker it can fix (a frame jumping in a screen

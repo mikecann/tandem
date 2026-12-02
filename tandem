@@ -2,9 +2,12 @@
 
 set -euo pipefail
 
-# `tandem app [project.tandem]` opens the editor, and `tandem url "..."`
-# sends it a tandem:// link. Anything else goes to the tandem command
-# inside the app bundle (run `tandem help`).
+# `tandem app [project.tandem]` opens the editor, `tandem url "..."` sends
+# it a tandem:// link and `tandem quit-app` quits it (its projects save).
+# `tandem restart-app` builds a debug Tandem from this checkout, installs it
+# over the app and reopens it; `tandem setup` builds and installs the
+# release app. Anything else goes to the tandem command inside the app
+# bundle (run `tandem help`).
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 APP_DIR="${TANDEM_APP_DIR:-$HOME/Applications/Tandem.app}"
 CLI="$APP_DIR/Contents/MacOS/tandem"
@@ -28,8 +31,8 @@ case "${1:-}" in
       exit 2
     fi
     # Quits the app like Cmd-Q (its projects save), so the next open runs
-    # the installed build. Refuses (exit 3) while an export or review clip
-    # renders in it.
+    # the installed build. Refuses (exit 3) while an export, review clip or
+    # archive runs in it, or if it hasn't quit after 10 s.
     exec bash "$SCRIPT_DIR/kill.sh"
     ;;
   url)
