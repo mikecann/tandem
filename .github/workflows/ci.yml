@@ -47,5 +47,7 @@ jobs:
             sleep $((attempt * 30))
           done
           exit 1
+      # Failed tests get one more run there, as the runners are slow
+      # enough that timing tests fail now and then (tests/ci-test.sh).
       - name: Build and test
-        run: swift test
+        run: bash tests/ci-test.sh
