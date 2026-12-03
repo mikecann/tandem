@@ -903,15 +903,18 @@ public final class TandemService: @unchecked Sendable {
                 // that named itself only ever gets its own, checked with
                 // each step so an edit landing in between isn't taken.
                 var allowed: ((String) -> Bool)?
-                if author != nil {
+                if author != nil || others {
                     allowed = caller
                 } else if let run = whose {
                     allowed = { author in author == EditAuthor.system || Self.sameAuthor(author, run) }
                 } else if !done.isEmpty {
                     allowed = { author in !EditAuthor.isPerson(author) }
                 }
-                // The first step at the revision checked above.
-                switch try step(kind, at: done.isEmpty ? revision : nil, allowing: allowed) {
+                // Each step only from where the last left the project (the
+                // first from the revision checked above), so an edit, a
+                // media scan or Mike's own undo landing in between stops it
+                // rather than being taken, or shifting what it takes.
+                switch try step(kind, at: done.last?.revision ?? revision, allowing: allowed) {
                 case .done(let next):
                     done.append(next)
                     if whose == nil, next.author != EditAuthor.system { whose = next.author }
