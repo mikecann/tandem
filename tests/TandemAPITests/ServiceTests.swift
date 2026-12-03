@@ -93,11 +93,74 @@ final class ServiceTests: XCTestCase {
         let redone = try h.service.redo(expectedRevision: 5, count: 2)
         XCTAssertEqual(redone.labels, ["Cut", "Second cut"])
 
-        // Asking for more steps than there are undoes what there is.
-        let all = try h.service.undo(expectedRevision: nil, count: 5)
+        // Asking for more steps than there are undoes nothing and says how many there are.
+        XCTAssertThrowsError(try h.service.undo(expectedRevision: nil, count: 5)) { error in
+            XCTAssertEqual((error as? ServiceError)?.code, "nothingToUndo")
+            XCTAssertEqual((error as? ServiceError)?.message, "There are only 2 steps to undo, not 5, so nothing was done. `tandem history` shows them.")
+        }
+        XCTAssertEqual(h.service.coordinator.revision, 7)
+        let all = try h.service.undo(expectedRevision: nil, count: 2)
         XCTAssertEqual(all.count, 2)
         assertServiceError(.nothingToUndo) { _ = try h.service.undo(expectedRevision: nil, count: 2) }
+        assertServiceError(.nothingToRedo) { _ = try h.service.redo(expectedRevision: nil, count: 3) }
+        XCTAssertEqual(h.service.coordinator.revision, 9)
         assertServiceError(.badRequest) { _ = try h.service.undo(expectedRevision: nil, count: 0) }
+    }
+
+    /// A caller that names itself only undoes its own edits: on 3 Dec 2026
+    /// an agent ran `undo --count 6` meaning its own, and the app's stack
+    /// only held Mike's comment, which it undid.
+    func testUndoRefusesSomeoneElsesEdit() async throws {
+        let h = try ServiceHarness()
+        defer { h.close() }
+        try h.apply(.blade(at: t(10)), label: "Cut")
+        try h.service.coordinator.apply(EditBatch(label: "Add comment", author: EditAuthor.person, commands: [.addMarker(marker: Marker(id: "mk_mike", time: t(5), name: "Note"))]))
+        let mikes = h.service.coordinator.project
+
+        XCTAssertThrowsError(try h.service.undo(expectedRevision: 3, author: "claude")) { error in
+            XCTAssertEqual((error as? ServiceError)?.code, "notYours")
+            XCTAssertEqual((error as? ServiceError)?.message, "The undo would change \"Add comment\", made by user, not you (claude), so nothing was done. Pass --others (MCP and HTTP `others`) to undo it anyway.")
+        }
+        // The request is checked against whoever is calling. Whose it is
+        // comes before how many there are: 6 asked for, 2 there.
+        await assertServiceErrorAsync(.notYours) { _ = try await UndoRequest(count: 6).run(on: h.service, context: CallContext(author: "claude")) }
+        await assertServiceErrorAsync(.notYours) { _ = try await UndoRequest(count: 2).run(on: h.service, context: CallContext(author: "claude")) }
+        XCTAssertEqual(h.service.coordinator.project, mikes)
+        XCTAssertEqual(h.service.coordinator.revision, 3)
+
+        // With others it can; then its own edit is its own.
+        let undone = try await UndoRequest(others: true).run(on: h.service, context: CallContext(author: "claude"))
+        XCTAssertEqual(undone.label, "Add comment")
+        XCTAssertEqual(try h.service.undo(expectedRevision: nil, author: "claude").label, "Cut")
+
+        // Redo checks the same way: the top redo step is Cut, then Mike's comment.
+        assertServiceError(.notYours) { _ = try h.service.redo(expectedRevision: nil, count: 2, author: "claude") }
+        XCTAssertEqual(h.service.coordinator.revision, 5)
+        XCTAssertEqual(try h.service.redo(expectedRevision: nil, author: "claude").label, "Cut")
+        let redone = try await RedoRequest(others: true).run(on: h.service, context: CallContext(author: "claude"))
+        XCTAssertEqual(redone.label, "Add comment")
+        XCTAssertEqual(h.service.coordinator.project, mikes)
+
+        // Mike's own, credited as "" in old files, is his.
+        try h.service.coordinator.apply(EditBatch(label: "Old cut", author: "", commands: [.blade(at: t(20))]))
+        XCTAssertThrowsError(try h.service.undo(expectedRevision: nil, author: "claude")) { error in
+            XCTAssertTrue((error as? ServiceError)?.message.contains("\"Old cut\", made by user, not you (claude)") == true, "\(error)")
+        }
+        XCTAssertEqual(try h.service.undo(expectedRevision: nil, author: EditAuthor.person).label, "Old cut")
+    }
+
+    /// Tandem's media scans between a caller's edits aren't someone else's.
+    func testUndoTakesMediaScansAmongTheCallersEdits() throws {
+        let h = try ServiceHarness()
+        defer { h.close() }
+        let before = h.service.coordinator.project
+        try h.apply(.blade(at: t(10)), label: "Cut")
+        try mediaScan(h, "med_new1")
+        try h.apply(.blade(at: t(20)), label: "Second cut")
+        let undone = try h.service.undo(expectedRevision: 4, count: 3, author: h.context.author)
+        XCTAssertEqual(undone.labels, ["Second cut", EditBatch.mediaScanLabel, "Cut"])
+        XCTAssertNil(undone.stopped)
+        XCTAssertEqual(h.service.coordinator.project, before)
     }
 
     /// An agent backing out several of its edits stops at one Mike made in
@@ -144,7 +207,10 @@ final class ServiceTests: XCTestCase {
         try headless(url) { service in
             _ = try service.apply(ApplyRequest(label: "Marker", commands: [.addMarker(marker: Marker(id: "mk_new", time: t(5), name: "New"))]), context: CallContext(author: "claude"))
         }
-        let undone = try headless(url) { try $0.undo(expectedRevision: nil, count: 2) }
+        // The same checks on the history kept on disk.
+        assertServiceError(.notYours) { _ = try headless(url) { try $0.undo(expectedRevision: nil, count: 2, author: "codex") } }
+        assertServiceError(.nothingToUndo) { _ = try headless(url) { try $0.undo(expectedRevision: nil, count: 3, author: "claude") } }
+        let undone = try headless(url) { try $0.undo(expectedRevision: nil, count: 2, author: "claude") }
         XCTAssertEqual(undone.labels, ["Marker", "Cut"])
         XCTAssertEqual(try ProjectFile.load(from: url).project, original)
     }

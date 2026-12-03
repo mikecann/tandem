@@ -955,14 +955,19 @@ public struct UndoRequest: ServiceCall {
     public var expectedRevision: Int?
     /// How many steps to undo, newest first. Defaults to 1.
     public var count: Int?
+    /// Undo edits someone other than the caller made too. Without it the
+    /// undo is refused if a step it would take isn't the caller's
+    /// (Tandem's media scans aside).
+    public var others: Bool?
 
-    public init(expectedRevision: Int? = nil, count: Int? = nil) {
+    public init(expectedRevision: Int? = nil, count: Int? = nil, others: Bool? = nil) {
         self.expectedRevision = expectedRevision
         self.count = count
+        self.others = others
     }
 
     public func run(on service: TandemService, context: CallContext) async throws -> UndoResult {
-        try service.undo(expectedRevision: expectedRevision, count: count)
+        try service.undo(expectedRevision: expectedRevision, count: count, author: context.author, others: others == true)
     }
 }
 
@@ -970,14 +975,16 @@ public struct RedoRequest: ServiceCall {
     public static let operation = ServiceOperation.redo
     public var expectedRevision: Int?
     public var count: Int?
+    public var others: Bool?
 
-    public init(expectedRevision: Int? = nil, count: Int? = nil) {
+    public init(expectedRevision: Int? = nil, count: Int? = nil, others: Bool? = nil) {
         self.expectedRevision = expectedRevision
         self.count = count
+        self.others = others
     }
 
     public func run(on service: TandemService, context: CallContext) async throws -> UndoResult {
-        try service.redo(expectedRevision: expectedRevision, count: count)
+        try service.redo(expectedRevision: expectedRevision, count: count, author: context.author, others: others == true)
     }
 }
 
@@ -989,15 +996,17 @@ public struct UndoResult: Codable, Sendable {
     /// `count`).
     public var label: String
     public var author: String
-    /// How many steps were undone or redone, which can be fewer than asked
-    /// for when the history ran out.
+    /// How many steps were undone or redone. Fewer than asked for only
+    /// when it stopped early (`stopped`); too few in the history is refused
+    /// before anything changes.
     public var count: Int?
     /// Each step's edit label and author, in the order they were undone or
     /// redone.
     public var labels: [String]?
     public var authors: [String]?
-    /// Why it stopped short of `count`: at an edit someone else made,
-    /// which it leaves alone.
+    /// Why it stopped short of `count`: the project changed, or the history
+    /// ran out, between two steps, or (for a caller with no author) it
+    /// reached an edit someone else made, which it leaves alone.
     public var stopped: String?
 }
 

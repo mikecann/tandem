@@ -694,18 +694,20 @@ enum MCPTools {
         ),
         Tool(
             name: "undo", title: "Undo",
-            description: "Undoes the last edit, or the last `count` edits in one go. It stops early when the history runs out, at an edit someone else made (it leaves Mike's alone), or if the project changes in between, and `stopped` says why. Each undo makes a new revision, so undo several with count rather than one call after another. Pass expectedRevision so you only undo your own edit if nothing changed since.",
+            description: "Undoes the last edit, or the last `count` edits in one go. It undoes nothing if a step is someone else's edit (it names it; Tandem's media scans aside) unless others is true, or if there are fewer than count. If the project changes in between it stops early and `stopped` says why. Each undo makes a new revision, so undo several with count rather than one call after another. Pass expectedRevision so you only undo your own edit if nothing changed since.",
             operation: .undo, properties: [
                 "expectedRevision": S.integer("Refuse unless the project is at this revision."),
-                "count": S.integer("How many steps to undo. Default 1.")
+                "count": S.integer("How many steps to undo. Default 1."),
+                "others": S.boolean("Undo edits someone else made too. Default false.")
             ], readOnly: false
         ),
         Tool(
             name: "redo", title: "Redo",
-            description: "Redoes the last undone edit, or the last `count`, stopping early as undo does.",
+            description: "Redoes the last undone edit, or the last `count`. Like undo, it redoes nothing if a step is someone else's edit unless others is true, or if there are fewer than count. If the project changes in between it stops early and `stopped` says why.",
             operation: .redo, properties: [
                 "expectedRevision": S.integer("Refuse unless the project is at this revision."),
-                "count": S.integer("How many steps to redo. Default 1.")
+                "count": S.integer("How many steps to redo. Default 1."),
+                "others": S.boolean("Redo edits someone else made too. Default false.")
             ], readOnly: false
         ),
         Tool(

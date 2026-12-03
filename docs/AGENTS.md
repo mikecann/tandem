@@ -116,15 +116,15 @@ closed they edit the file directly. `tandem watch`, with or without
 `--once`, carries on through the restart. A new build is swapped in whole,
 so `tandem` never runs a half-installed copy.
 
-**Undo.** `undo` reverts the last batch, whoever made it, so pass
-`expectedRevision` to undo only if nothing happened since your edit. That
-check is strict, new media included, because the last batch would then be
-Tandem's media scan rather than your edit. Each undo makes a new revision,
-so to back out several edits use `tandem undo --count N` (MCP and HTTP
-`count`) rather than undoing twice. The first step is whatever is on top
-(so pass `expectedRevision`); after it, it stops early if the history runs
-out or at an edit someone else made (Tandem's media scans don't stop it, and
-`stopped` says why), and the result lists each step's `labels` and
+**Undo.** `undo` reverts the last batch, so pass `expectedRevision` to undo
+only if nothing happened since your edit (strict: after a media scan, the
+last batch is the scan). Undo and redo only take your own edits (`--author`
+or `TANDEM_AUTHOR`) and media scans: at someone else's they change nothing
+and name it (`notYours`; `--others`, MCP and HTTP `others`, takes it
+anyway). To back out several edits use `tandem undo --count N` (MCP and
+HTTP `count`), as each undo makes a new revision; with fewer than N steps it
+undoes nothing. If the project changes between steps it stops early
+(`stopped` says why), and the result lists each step's `labels` and
 `authors`. With the app
 closed, undo history for CLI and MCP edits is kept in
 `.tandem/<name>.undo.json`, so `tandem undo` works across commands. It's

@@ -233,11 +233,15 @@ export class Tandem {
     return summarize(await this.apply(batch), commands.length);
   }
 
-  /** Undoes the last edit, or the last `count` in one call (each undo is a new revision). */
-  async undo(expectedRevision = this.revision, count?: number) {
+  /**
+   * Undoes the last edit, or the last `count` in one call (each undo is a new revision).
+   * Refuses, changing nothing, if a step is someone else's edit unless `others` is true.
+   */
+  async undo(expectedRevision = this.revision, count?: number, others?: boolean) {
     return this.call("undo", {
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
       ...(count === undefined ? {} : { count }),
+      ...(others === undefined ? {} : { others }),
     });
   }
 }

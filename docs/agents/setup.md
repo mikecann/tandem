@@ -281,7 +281,8 @@ curl -s -N -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/v1/watch"
   (the app refuses it).
 - Errors are `{"error": {"code": "...", "message": "..."}}` with a matching
   status: 400 bad request, 401 token, 404 not found, 409 conflict (stale
-  revision, overlap, locked, nothing to undo), 501 not built yet, 503
+  revision, overlap, locked, nothing to undo, `notYours` for an undo or
+  redo of someone else's edit), 501 not built yet, 503
   unavailable or interrupted (the app went away mid-call, so an edit may
   have been applied: check `history`), 500 anything else. A stale
   revision's error also has the current `revision`.

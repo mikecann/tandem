@@ -238,7 +238,11 @@ final class CLITests: XCTestCase {
         let history = try tandem("history", in: folder.url)
         XCTAssertTrue(history.stdout.contains("Cut at 00:10.000  (claude)  at 00:10.000 on V2 Camera, V1 Screen, A1 Voice\n  Place the take  (cli)"), history.stdout)
 
-        let undo = try tandem("undo", "--expect", "2", in: folder.url)
+        // The cut is claude's, so the CLI's own author can't undo it.
+        let notYours = try tandem("undo", "--expect", "2", in: folder.url)
+        XCTAssertEqual(notYours.status, 1)
+        XCTAssertTrue(notYours.stderr.contains("\"Cut at 00:10.000\", made by claude, not you (cli)"), notYours.stderr)
+        let undo = try tandem("undo", "--expect", "2", "--author", "claude", in: folder.url)
         XCTAssertEqual(undo.status, 0, undo.stderr)
         XCTAssertEqual(undo.stdout, "Undid \"Cut at 00:10.000\" (by claude). Now at revision 3.\n")
 

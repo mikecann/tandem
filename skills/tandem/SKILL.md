@@ -1787,6 +1787,9 @@ file.
   always pass `--expect`.
 - Undo only your own edits: `tandem undo --expect <revision>`, and
   `--count N` to undo several in one go (each undo is a new revision).
+  It undoes nothing if a step is someone else's edit (it names it) or there
+  are fewer than N steps. Don't reach for `--others` to get past that: the
+  edit is probably Mike's, so check `tandem history` and ask.
 - Use what Tandem does natively instead of workarounds:
   - `holdEdges` on a clip to hold its first or last frame, never a still
     exported from it (stills go stale and flicker);

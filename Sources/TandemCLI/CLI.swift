@@ -173,10 +173,10 @@ struct CLI {
             return show(try await client().call(request), json: json)
         case "undo":
             try args.expectPositionals(atMost: 0, command: name)
-            return show(try await client().call(UndoRequest(expectedRevision: try args.integer("expect"), count: try args.integer("count"))), json: json)
+            return show(try await client().call(UndoRequest(expectedRevision: try args.integer("expect"), count: try args.integer("count"), others: args.has("others") ? true : nil)), json: json)
         case "redo":
             try args.expectPositionals(atMost: 0, command: name)
-            return show(try await client().call(RedoRequest(expectedRevision: try args.integer("expect"), count: try args.integer("count"))), json: json)
+            return show(try await client().call(RedoRequest(expectedRevision: try args.integer("expect"), count: try args.integer("count"), others: args.has("others") ? true : nil)), json: json)
         case "history":
             try args.expectPositionals(atMost: 0, command: name)
             return show(try await client().call(HistoryRequest(limit: try args.integer("limit"))), json: json)

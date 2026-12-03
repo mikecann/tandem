@@ -222,6 +222,11 @@ public final class ProjectCoordinator: @unchecked Sendable {
         queue.sync { undoStack.suffix(limit).reversed().map { ($0.label, $0.author, $0.before, $0.after) } }
     }
 
+    /// What redo would redo, newest first.
+    public func redoHistory(limit: Int = 50) -> [(label: String, author: String)] {
+        queue.sync { redoStack.suffix(limit).reversed().map { ($0.label, $0.author) } }
+    }
+
     /// Recent undo labels, newest first, for the activity feed.
     public func history(limit: Int = 50) -> [(label: String, author: String)] {
         queue.sync { undoStack.suffix(limit).reversed().map { ($0.label, $0.author) } }
