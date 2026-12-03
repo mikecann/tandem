@@ -27,6 +27,8 @@ public struct ServiceError: Error, Codable, Equatable, CustomStringConvertible, 
         case interrupted
         case nothingToUndo
         case nothingToRedo
+        /// An undo or redo would change someone else's edit.
+        case notYours
         case unauthorized
         case internalError
     }
@@ -54,7 +56,7 @@ public struct ServiceError: Error, Codable, Equatable, CustomStringConvertible, 
         case .badRequest, .invalid: return 400
         case .unauthorized: return 401
         case .notFound: return 404
-        case .overlap, .locked, .staleRevision, .nothingToUndo, .nothingToRedo: return 409
+        case .overlap, .locked, .staleRevision, .nothingToUndo, .nothingToRedo, .notYours: return 409
         case .notImplemented: return 501
         case .unavailable, .interrupted: return 503
         case .internalError, .none: return 500

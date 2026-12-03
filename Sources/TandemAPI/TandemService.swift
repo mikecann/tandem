@@ -841,21 +841,29 @@ public final class TandemService: @unchecked Sendable {
 
     // MARK: - undo and redo
 
-    public func undo(expectedRevision: Int?, count: Int? = nil) throws -> UndoResult {
-        try steps(.undo, expectedRevision: expectedRevision, count: count)
+    /// `author` is the caller. When it's given, the undo is refused,
+    /// changing nothing, if a step it would take is someone else's edit
+    /// (Tandem's media scans aside), unless `others` is true.
+    public func undo(expectedRevision: Int?, count: Int? = nil, author: String? = nil, others: Bool = false) throws -> UndoResult {
+        try steps(.undo, expectedRevision: expectedRevision, count: count, author: author, others: others)
     }
 
-    public func redo(expectedRevision: Int?, count: Int? = nil) throws -> UndoResult {
-        try steps(.redo, expectedRevision: expectedRevision, count: count)
+    public func redo(expectedRevision: Int?, count: Int? = nil, author: String? = nil, others: Bool = false) throws -> UndoResult {
+        try steps(.redo, expectedRevision: expectedRevision, count: count, author: author, others: others)
     }
 
     /// Undoes or redoes `count` steps under one lock, so an agent backing
     /// out several of its edits doesn't have to chase the revision each
-    /// step makes. Stops early, without failing, when it runs out, or at a
-    /// step someone else made: Mike nudging a clip between an agent's edits
-    /// would otherwise be undone with them, and recorded as his own undo.
-    /// Tandem's own media scans don't stop it.
-    private func steps(_ kind: ServiceEvent.Kind, expectedRevision: Int?, count: Int?) throws -> UndoResult {
+    /// step makes. It refuses up front, changing nothing, when there are
+    /// fewer than `count` steps, or when `author` (the caller) is given and
+    /// a step is someone else's, Tandem's media scans aside: on 3 Dec 2026
+    /// an agent ran `undo --count 6` meaning its own edits, and the app's
+    /// stack only held Mike's comment, which it undid. Each step is checked
+    /// again as it's taken, so an edit landing in between (Mike nudging a
+    /// clip) stops it early instead, and `stopped` says why. Without an
+    /// author the first step is whatever is on top, and the rest stop at
+    /// someone else's edit.
+    private func steps(_ kind: ServiceEvent.Kind, expectedRevision: Int?, count: Int?, author: String?, others: Bool) throws -> UndoResult {
         let count = count ?? 1
         guard count >= 1 else { throw ServiceError(.badRequest, "`count` must be 1 or more.") }
         editLock.lock()
@@ -866,6 +874,24 @@ public final class TandemService: @unchecked Sendable {
         if let expected = expectedRevision, expected != revision {
             throw ServiceError.wrap(EditError.staleRevision(expected: expected, actual: revision))
         }
+        let action = kind == .undo ? "undo" : "redo"
+        // The caller's own edits and Tandem's media scans, unless it said others too.
+        var caller: ((String) -> Bool)?
+        if let author, !others { caller = { $0 == EditAuthor.system || Self.sameAuthor($0, author) } }
+        let queued = queuedSteps(kind, at: revision).prefix(count)
+        func notYours(_ edit: String, by other: String) -> ServiceError {
+            ServiceError(.notYours,
+                         "The \(action) would change \(edit), made by \(EditAuthor.isPerson(other) ? EditAuthor.person : other), not you (\(author ?? "")), so nothing was done. Pass --others (MCP and HTTP `others`) to \(action) it anyway.",
+                         revision: revision)
+        }
+        if let caller, let theirs = queued.first(where: { !caller($0.author) }) {
+            throw notYours("\"\(theirs.label)\"", by: theirs.author)
+        }
+        if !queued.isEmpty && queued.count < count {
+            let only = queued.count == 1 ? "There is only 1 step" : "There are only \(queued.count) steps"
+            throw ServiceError(kind == .undo ? .nothingToUndo : .nothingToRedo,
+                               "\(only) to \(action), not \(count), so nothing was done. `tandem history` shows them.", revision: revision)
+        }
         var done: [UndoResult] = []
         var whose: String?
         var stopped: String?
@@ -873,22 +899,31 @@ public final class TandemService: @unchecked Sendable {
             do {
                 // The first step is whatever is on top, as a single undo is.
                 // After it, only that author's steps and Tandem's media
-                // scans; after only scans, anyone's but Mike's.
+                // scans; after only scans, anyone's but Mike's. A caller
+                // that named itself only ever gets its own, checked with
+                // each step so an edit landing in between isn't taken.
                 var allowed: ((String) -> Bool)?
-                if let run = whose {
+                if author != nil {
+                    allowed = caller
+                } else if let run = whose {
                     allowed = { author in author == EditAuthor.system || Self.sameAuthor(author, run) }
                 } else if !done.isEmpty {
                     allowed = { author in !EditAuthor.isPerson(author) }
                 }
-                switch try step(kind, at: done.isEmpty ? expectedRevision : nil, allowing: allowed) {
+                // The first step at the revision checked above.
+                switch try step(kind, at: done.isEmpty ? revision : nil, allowing: allowed) {
                 case .done(let next):
                     done.append(next)
                     if whose == nil, next.author != EditAuthor.system { whose = next.author }
                 case .refused(let other):
+                    // An edit landed on top after the check above.
+                    if done.isEmpty { throw notYours("an edit", by: other) }
                     stopped = "Stopped at an edit by \(EditAuthor.isPerson(other) ? EditAuthor.person : other), which it leaves alone."
                     break steps
                 }
             } catch let error as ServiceError where !done.isEmpty && (error.code == "nothingToUndo" || error.code == "nothingToRedo") {
+                // Only if something else took steps in between.
+                stopped = "Stopped because the history ran out in between."
                 break
             } catch let error as ServiceError where !done.isEmpty && error.code == "staleRevision" {
                 // An edit landed between two steps: what's done is done.
@@ -904,6 +939,15 @@ public final class TandemService: @unchecked Sendable {
         result.authors = done.map(\.author)
         result.stopped = stopped
         return result
+    }
+
+    /// What undo or redo would take, newest first: the in-memory stack, or
+    /// with nothing there the history of headless edits, as `step` does.
+    private func queuedSteps(_ kind: ServiceEvent.Kind, at revision: Int) -> [(label: String, author: String)] {
+        let memory = kind == .undo ? coordinator.history(limit: .max) : coordinator.redoHistory(limit: .max)
+        if !memory.isEmpty { return memory }
+        let entries = kind == .undo ? history.undoEntries(at: revision) : history.redoEntries(at: revision)
+        return entries.map { ($0.label, $0.author) }
     }
 
     /// Old files and journals credit Mike as "" as well as "user".

@@ -955,14 +955,18 @@ public struct UndoRequest: ServiceCall {
     public var expectedRevision: Int?
     /// How many steps to undo, newest first. Defaults to 1.
     public var count: Int?
+    /// Undo edits someone other than the caller made too. Without it the
+    /// undo is refused if a step it would take isn't the caller's.
+    public var others: Bool?
 
-    public init(expectedRevision: Int? = nil, count: Int? = nil) {
+    public init(expectedRevision: Int? = nil, count: Int? = nil, others: Bool? = nil) {
         self.expectedRevision = expectedRevision
         self.count = count
+        self.others = others
     }
 
     public func run(on service: TandemService, context: CallContext) async throws -> UndoResult {
-        try service.undo(expectedRevision: expectedRevision, count: count)
+        try service.undo(expectedRevision: expectedRevision, count: count, author: context.author, others: others == true)
     }
 }
 
@@ -970,14 +974,16 @@ public struct RedoRequest: ServiceCall {
     public static let operation = ServiceOperation.redo
     public var expectedRevision: Int?
     public var count: Int?
+    public var others: Bool?
 
-    public init(expectedRevision: Int? = nil, count: Int? = nil) {
+    public init(expectedRevision: Int? = nil, count: Int? = nil, others: Bool? = nil) {
         self.expectedRevision = expectedRevision
         self.count = count
+        self.others = others
     }
 
     public func run(on service: TandemService, context: CallContext) async throws -> UndoResult {
-        try service.redo(expectedRevision: expectedRevision, count: count)
+        try service.redo(expectedRevision: expectedRevision, count: count, author: context.author, others: others == true)
     }
 }
 

@@ -843,7 +843,8 @@ the picture directly, so you can look at the result of an edit.
 - Try a big batch with `dryRun` first.
 - Give retried batches an `idempotencyKey`.
 - Undo with `expectedRevision` so you only undo your own edit, and with
-  `count` to undo several at once.
+  `count` to undo several at once. Undo refuses, changing nothing, an edit
+  someone else made (`notYours`) and a `count` larger than the history.
 - `tandem watch --once` (MCP `watch`) waits until the project changes, for
   example after asking Mike to fix something in the app. `tandem watch`
   prints every change as it happens.

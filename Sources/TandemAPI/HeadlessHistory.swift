@@ -106,6 +106,11 @@ final class HeadlessHistory: @unchecked Sendable {
         current(at: revision).undo.reversed()
     }
 
+    /// Redo entries, newest first.
+    func redoEntries(at revision: Int) -> [Entry] {
+        current(at: revision).redo.reversed()
+    }
+
     /// Pops the undo entry after it has been restored, moving the replaced
     /// project onto the redo stack.
     func didUndo(at revision: Int, replaced: Project, newRevision: Int) {
