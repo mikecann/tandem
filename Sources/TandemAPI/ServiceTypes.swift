@@ -995,15 +995,17 @@ public struct UndoResult: Codable, Sendable {
     /// `count`).
     public var label: String
     public var author: String
-    /// How many steps were undone or redone, which can be fewer than asked
-    /// for when the history ran out.
+    /// How many steps were undone or redone. Fewer than asked for only
+    /// when it stopped early (`stopped`); too few in the history is refused
+    /// before anything changes.
     public var count: Int?
     /// Each step's edit label and author, in the order they were undone or
     /// redone.
     public var labels: [String]?
     public var authors: [String]?
-    /// Why it stopped short of `count`: at an edit someone else made,
-    /// which it leaves alone.
+    /// Why it stopped short of `count`: the project changed, or the history
+    /// ran out, between two steps, or (for a caller with no author) it
+    /// reached an edit someone else made, which it leaves alone.
     public var stopped: String?
 }
 

@@ -703,7 +703,7 @@ enum MCPTools {
         ),
         Tool(
             name: "redo", title: "Redo",
-            description: "Redoes the last undone edit, or the last `count`. Like undo, it redoes nothing if a step is someone else's edit unless others is true, or if there are fewer than count.",
+            description: "Redoes the last undone edit, or the last `count`. Like undo, it redoes nothing if a step is someone else's edit unless others is true, or if there are fewer than count. If the project changes in between it stops early and `stopped` says why.",
             operation: .redo, properties: [
                 "expectedRevision": S.integer("Refuse unless the project is at this revision."),
                 "count": S.integer("How many steps to redo. Default 1."),
