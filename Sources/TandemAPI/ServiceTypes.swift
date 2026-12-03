@@ -956,7 +956,8 @@ public struct UndoRequest: ServiceCall {
     /// How many steps to undo, newest first. Defaults to 1.
     public var count: Int?
     /// Undo edits someone other than the caller made too. Without it the
-    /// undo is refused if a step it would take isn't the caller's.
+    /// undo is refused if a step it would take isn't the caller's
+    /// (Tandem's media scans aside).
     public var others: Bool?
 
     public init(expectedRevision: Int? = nil, count: Int? = nil, others: Bool? = nil) {
