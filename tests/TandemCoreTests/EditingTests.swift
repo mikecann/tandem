@@ -764,5 +764,28 @@ final class MarkerReplayTests: XCTestCase {
         let renamed = try XCTUnwrap(reopened.project.markers.first { $0.id == "mk_s2" })
         XCTAssertEqual(renamed.time, .zero)
         XCTAssertEqual(renamed.name, "Intro")
+
+        // Judged against what the batch's earlier commands left: moved
+        // back onto the timeline, then renamed, it stays where it was put.
+        let again = ProjectCoordinator(project: then.project, revision: then.revision)
+        try again.apply(EditBatch(label: "Fix", commands: [
+            .updateMarker(markerID: "mk_s2", patch: .object(["time": .number(12), "duration": .number(3)])),
+            .updateMarker(markerID: "mk_s2", patch: .object(["name": .string("Intro")])),
+        ]))
+        let fixed = try XCTUnwrap(again.project.markers.first { $0.id == "mk_s2" })
+        XCTAssertEqual(fixed.time, t(12))
+        XCTAssertEqual(fixed.duration, t(3))
+
+        // Same for one taken out and put back under the same id.
+        let replaced = ProjectCoordinator(project: then.project, revision: then.revision)
+        try replaced.apply(EditBatch(label: "Replace", commands: [
+            .removeMarker(markerID: "mk_s2"),
+            .addMarker(marker: Marker(id: "mk_s2", time: t(12), duration: t(3), name: "Section")),
+            .updateMarker(markerID: "mk_s2", patch: .object(["name": .string("Intro")])),
+        ]))
+        let readded = try XCTUnwrap(replaced.project.markers.first { $0.id == "mk_s2" })
+        XCTAssertEqual(readded.time, t(12))
+        XCTAssertEqual(readded.duration, t(3))
+        XCTAssertEqual(readded.name, "Intro")
     }
 }

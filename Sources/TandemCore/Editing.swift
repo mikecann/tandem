@@ -1965,21 +1965,34 @@ public enum Editing {
     /// is, so older journals replay as they were made.
     public static func keepingMarkersOnTheTimeline(_ batch: EditBatch, in project: Project) -> EditBatch {
         guard batch.commands.contains(where: { if case .updateMarker = $0 { return true } else { return false } }) else { return batch }
+        // Each marker's time and length as the batch goes, so a patch is
+        // judged against what the commands before it left.
+        var markers = Dictionary(project.markers.map { ($0.id, (time: $0.time.seconds, duration: $0.duration.seconds)) }, uniquingKeysWith: { first, _ in first })
         func kept(_ markerID: String, _ patch: JSONValue) -> JSONValue {
             guard case .object(var fields) = patch else { return patch }
-            let marker = project.markers.first { $0.id == markerID }
-            for (key, current) in [("time", marker?.time), ("duration", marker?.duration)] {
+            var marker = markers[markerID]
+            for key in ["time", "duration"] {
+                let current = key == "time" ? marker?.time : marker?.duration
                 switch fields[key] {
                 case .number(let value)? where value < 0: fields[key] = .number(0)
-                case nil where current.map({ $0 < .zero }) == true: fields[key] = .number(0)
+                case nil where current.map({ $0 < 0 }) == true: fields[key] = .number(0)
                 default: break
                 }
+                if case .number(let value)? = fields[key] {
+                    if key == "time" { marker?.time = value } else { marker?.duration = value }
+                }
             }
+            markers[markerID] = marker
             return .object(fields)
         }
         var result = batch
         result.commands = batch.commands.map { command in
-            if case .updateMarker(let markerID, let patch) = command { return .updateMarker(markerID: markerID, patch: kept(markerID, patch)) }
+            switch command {
+            case .updateMarker(let markerID, let patch): return .updateMarker(markerID: markerID, patch: kept(markerID, patch))
+            case .addMarker(let marker): markers[marker.id] = (marker.time.seconds, marker.duration.seconds)
+            case .removeMarker(let markerID): markers[markerID] = nil
+            default: break
+            }
             return command
         }
         return result
