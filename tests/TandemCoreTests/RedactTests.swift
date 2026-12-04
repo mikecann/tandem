@@ -656,4 +656,26 @@ final class RedactTests: XCTestCase {
         XCTAssertThrowsError(try c.run("Size", .redact(range: range, rect: email, mediaID: "med_screen", size: 0)))
         XCTAssertNil(c.project.track(named: "Privacy (Screen)"), "nothing changed")
     }
+
+    /// Found by the timeline property tests: a screen recording is variable
+    /// rate, and the camera's sync offset (from matching their sound) is
+    /// rarely a whole frame, so the screen's frames sit partway through the
+    /// timeline's. Its redaction ended mid-frame, the next piece started on
+    /// the protected frame, and the privacy check refused redact's own edit.
+    func testHidesPartOfAVariableRateScreenWhoseFramesSitOffTheTimelines() throws {
+        for offset in [0.52, 0.517] {
+            var fixture = Fixture()
+            XCTAssertTrue(fixture.screen.variableFrameRate)
+            fixture.project.media[0].takeOffset = t(offset)
+            let c = ProjectCoordinator(project: fixture.project)
+            try c.run("Build", .placeMedia(mediaIDs: ["med_camera", "med_screen"], at: .zero, duration: t(60)))
+            try c.run("Hide", .redact(range: TimeRange(start: t(10), end: t(15)), rect: email, mediaID: "med_screen"))
+            let copy = try XCTUnwrap(c.clips("Privacy (Screen)").first)
+            XCTAssertLessThanOrEqual(copy.start, t(10))
+            XCTAssertGreaterThanOrEqual(copy.end, t(15))
+            XCTAssertLessThan(copy.end - copy.start, t(5) + Time.frames(2, at: .fps30), "out to the screen's frames, no further")
+            assertCovered(c)
+            assertValid(c.project)
+        }
+    }
 }

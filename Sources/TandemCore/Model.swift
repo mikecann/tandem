@@ -1204,6 +1204,7 @@ extension Track {
         kind = try c.decode(TrackKind.self, forKey: .kind)
         name = try c.decode(.name, or: kind == .video ? "Video" : "Audio")
         clips = try c.decode(.clips, or: [])
+        Track.rejoinRoundedCuts(&clips)
         transitions = try c.decode(.transitions, or: [])
         muted = try c.decode(.muted, or: false)
         solo = try c.decode(.solo, or: false)
@@ -1211,6 +1212,27 @@ extension Track {
         hidden = try c.decode(.hidden, or: false)
         targeted = try c.decode(.targeted, or: true)
         rippleMode = try c.decode(.rippleMode, or: .cut)
+    }
+}
+
+extension Track {
+    /// Puts clips that were saved touching back touching. A time is saved
+    /// as seconds and read back on the nearest 48 kHz sample, and a clip
+    /// keeps its start and length, not its end, so its end can read back a
+    /// sample either side of where the next clip starts. On the sample grid
+    /// that never happens, but an NTSC frame (29.97, 59.94 fps) isn't a whole
+    /// number of samples, so in a 29.97 fps project cuts made on frames came
+    /// back overlapping by a sample, the project no longer validated, and
+    /// every edit after reopening it was refused. Clips less than a sample
+    /// apart were one cut before the save, so the earlier one ends where
+    /// the next starts again.
+    static func rejoinRoundedCuts(_ clips: inout [Clip]) {
+        let sample = Time.flicksPerSample48k
+        for i in clips.indices.dropFirst() {
+            let gap = clips[i].start.flicks - clips[i - 1].end.flicks
+            guard gap != 0, abs(gap) <= sample, clips[i].start > clips[i - 1].start else { continue }
+            clips[i - 1].duration = clips[i].start - clips[i - 1].start
+        }
     }
 }
 

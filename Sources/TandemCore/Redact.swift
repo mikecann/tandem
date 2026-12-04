@@ -203,7 +203,11 @@ extension Editing {
     /// edge), so no frame is split between the hidden piece and a sharp one
     /// beside it and every frame the range shows is hidden, with the
     /// pieces' source times worked out as `blade` will make them. A held
-    /// frame, a still or a variable rate file keeps `span`. An edge that
+    /// frame or a still keeps `span`. A variable rate file (Mike's screen
+    /// recordings) goes onto its nominal frames too: the privacy check
+    /// takes the frame a piece starts on from that grid, so a cut off it
+    /// (the camera's sync offset half a frame into the screen's) was
+    /// refused as exposing that frame. An edge that
     /// comes within a frame of the clip's goes to it, as in `redact`, unless
     /// `snapToEdges` is off: a piece's edge cut for another clip isn't one
     /// to move to, as it may split one of this clip's frames.
@@ -215,7 +219,7 @@ extension Editing {
     /// starts only every fifth frame, so an edge goes on out to the first
     /// frame start a sample lands on.
     static func fileFrameSpan(_ span: TimeRange, asked: TimeRange, of clip: Clip, media: MediaItem, rate: FrameRate, snapToEdges: Bool = true) throws -> TimeRange {
-        guard !clip.freezeFrame, media.kind != .image, media.variableFrameRate != true else { return span }
+        guard !clip.freezeFrame, media.kind != .image else { return span }
         let fileRate = media.frameRate ?? rate
         let delay = media.pictureDelay ?? .zero
         let sample = Time(flicks: Time.flicksPerSample48k)

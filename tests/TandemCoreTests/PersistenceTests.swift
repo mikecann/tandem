@@ -177,3 +177,41 @@ final class BackupPolicyTests: XCTestCase {
         XCTAssertEqual(ProjectFile.backups(of: url).count, 1, "one backup within the first minute, not one per save")
     }
 }
+
+final class ReopenRoundingTests: XCTestCase {
+    /// Found by the timeline property tests. An NTSC frame isn't a whole
+    /// number of 48 kHz samples, so a clip cut on frames in a 59.94 fps
+    /// project could read back ending a sample either side of where the
+    /// next one starts. The reopened project failed validation, and where
+    /// that left a sample's gap under a transition ("joins clips that
+    /// don't meet"), every edit after reopening was refused.
+    func testClipsCutOnNTSCFramesStillMeetAfterReopening() throws {
+        let rate = FrameRate(60000, 1001)
+        func saved(_ time: Time) -> Time { Time(seconds: (time.seconds * 1_000_000).rounded() / 1_000_000) }
+        // Cuts where the clip's start and length round one way and the next
+        // clip's start the other: one leaving an overlap, one a gap.
+        let pairs = (1...30).flatMap { a in (60...900).map { (Time.frames(Int64(a), at: rate), Time.frames(Int64(a + $0), at: rate)) } }
+        let overlap = try XCTUnwrap(pairs.first { saved($0.0) + saved($0.1 - $0.0) > saved($0.1) })
+        let gap = try XCTUnwrap(pairs.first { saved($0.0) + saved($0.1 - $0.0) < saved($0.1) })
+        for (start, cut) in [overlap, gap] {
+            var fixture = Fixture()
+            fixture.project.settings.frameRate = rate
+            let c = ProjectCoordinator(project: fixture.project)
+            try c.run("Place", .placeMedia(mediaIDs: ["med_camera", "med_screen"], at: start, duration: t(40)))
+            try c.run("Cut", .blade(at: cut))
+            let screen = try XCTUnwrap(c.project.track(named: "Screen"))
+            try c.run("Dissolve", .addTransition(trackID: screen.id, transition: Transition(type: .dissolve, duration: Time.frames(6, at: rate), fromClipID: screen.clips[0].id, toClipID: screen.clips[1].id)))
+
+            let data = try ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: c.project))
+            let reopened = try JSONDecoder().decode(ProjectFile.Envelope.self, from: data).project
+            assertValid(reopened)
+            let clips = try XCTUnwrap(reopened.track(named: "Screen")?.clips)
+            XCTAssertEqual(clips[0].end, clips[1].start)
+            XCTAssertLessThanOrEqual(abs(clips[1].start.flicks - cut.flicks), Time.flicksPerSample48k / 2, "on the sample nearest the cut")
+            let again = try JSONDecoder().decode(ProjectFile.Envelope.self, from: ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: reopened))).project
+            XCTAssertEqual(again, reopened, "a second save changes nothing")
+            let next = ProjectCoordinator(project: reopened)
+            XCTAssertNoThrow(try next.run("Edit after reopening", .addMarker(marker: Marker(time: t(5), name: "Still editable"))))
+        }
+    }
+}

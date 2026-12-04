@@ -57,6 +57,9 @@ public final class ProjectCoordinator: @unchecked Sendable {
     private let journal: ProjectJournal?
     private let sourceFolder: FolderAnchor?
     private let maxUndo = 500
+    /// Where each batch's ID seed comes from. Random in use; tests that
+    /// replay a run seed it, so the same edits make the same IDs.
+    var makeSeed: () -> UInt64 = { UInt64.random(in: 0...UInt64.max) }
 
     public init(project: Project, revision: Int = 0, journal: ProjectJournal? = nil, sourceFolder: URL? = nil) {
         self._project = project
@@ -131,7 +134,7 @@ public final class ProjectCoordinator: @unchecked Sendable {
                 throw EditError.staleRevision(expected: expected, actual: _revision)
             }
             var working = _project
-            var context = EditContext(sourceFolder: sourceFolder?.url)
+            var context = EditContext(seed: makeSeed(), sourceFolder: sourceFolder?.url)
             let issues = try Editing.apply(batch, to: &working, context: &context)
             let before = _project
             _project = working
