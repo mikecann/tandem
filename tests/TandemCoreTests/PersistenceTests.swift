@@ -215,14 +215,18 @@ final class NTSCReopenTests: XCTestCase {
             let next = ProjectCoordinator(project: reopened)
             // Only these, in the gap case, are expected to fail, each on its
             // own, so anything else going wrong still fails the test.
-            func known(_ check: () -> Void) {
-                if (start, cut) == gap { XCTExpectFailure("Known: an NTSC cut under a transition reads back with a sample's gap", failingBlock: check) } else { check() }
+            // Only the failure each check expects, so a different one shows.
+            func known(_ expected: String = "don't meet", _ check: () -> Void) {
+                guard (start, cut) == gap else { return check() }
+                let options = XCTExpectedFailure.Options()
+                options.issueMatcher = { $0.compactDescription.contains(expected) }
+                XCTExpectFailure("Known: an NTSC cut under a transition reads back with a sample's gap", options: options, failingBlock: check)
             }
             // An overlap reads back invalid until the next edit tidies it,
             // as it always has; a gap is the known bug.
             if (start, cut) == gap {
                 known { assertValid(reopened) }
-                known { XCTAssertEqual(clips[0].end, clips[1].start) }
+                known("is not equal to") { XCTAssertEqual(clips[0].end, clips[1].start) }
             }
             let edited = Result { try next.run("Edit after reopening", .addMarker(marker: Marker(time: t(5), name: "Still editable"))) }
             known { if case .failure(let error) = edited { XCTFail("the next edit was refused: \(error)") } }
