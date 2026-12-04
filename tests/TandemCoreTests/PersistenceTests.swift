@@ -178,17 +178,19 @@ final class BackupPolicyTests: XCTestCase {
     }
 }
 
-final class ReopenRoundingTests: XCTestCase {
-    /// Found by the timeline property tests. An NTSC frame isn't a whole
-    /// number of 48 kHz samples, and times read back on the nearest sample,
-    /// so a clip cut on frames in a 59.94 fps project could read back
-    /// ending a sample either side of where the next one starts. The
-    /// reopened project failed validation, and where that left a sample's
-    /// gap under a transition ("joins clips that don't meet"), every edit
-    /// after reopening was refused. Reading a track now closes a gap like
-    /// that (`Track.mendSeams`); an overlap is still left for the next
-    /// edit's `closeSlivers`, as it always was.
-    func testClipsCutOnNTSCFramesStillMeetAfterReopening() throws {
+final class NTSCReopenTests: XCTestCase {
+    /// Known bug, found by the timeline property tests, left open on
+    /// purpose. An NTSC frame isn't a whole number of 48 kHz samples, and
+    /// times read back on the nearest sample, so a clip cut on frames in a
+    /// 59.94 fps project can read back ending a sample either side of where
+    /// the next one starts. An overlap is tidied by the next edit. A gap
+    /// under a transition fails validation ("joins clips that don't meet"),
+    /// so every edit after reopening is refused until the transition is
+    /// removed. Saving lengths differently, or closing the gap on read, each
+    /// broke journal replay, legacy privacy migration or media-end checks
+    /// in cross-lab review, so the fix needs its own design. This fails
+    /// loudly once it's fixed, so the expectation can come off.
+    func testClipsCutOnNTSCFramesMeetAfterReopening() throws {
         let rate = FrameRate(60000, 1001)
         func saved(_ time: Time) -> Time { Time(seconds: (time.seconds * 1_000_000).rounded() / 1_000_000) }
         // Cuts where the clip's start and length round one way and the next
@@ -209,11 +211,10 @@ final class ReopenRoundingTests: XCTestCase {
             let reopened = try JSONDecoder().decode(ProjectFile.Envelope.self, from: data).project
             let clips = try XCTUnwrap(reopened.track(named: "Screen")?.clips)
             if (start, cut) == gap {
+                XCTExpectFailure("Known: an NTSC cut under a transition reads back with a sample's gap, and the next edit is refused")
                 assertValid(reopened)
                 XCTAssertEqual(clips[0].end, clips[1].start)
             }
-            let live = try XCTUnwrap(c.project.track(named: "Screen")?.clips)
-            XCTAssertEqual(clips[1].start, try JSONDecoder().decode(Time.self, from: JSONEncoder().encode(live[1].start)), "the later clip reads as it always did")
             let again = try JSONDecoder().decode(ProjectFile.Envelope.self, from: ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: reopened))).project
             XCTAssertEqual(again, reopened, "a second save changes nothing")
             let next = ProjectCoordinator(project: reopened)

@@ -1211,30 +1211,6 @@ extension Track {
         hidden = try c.decode(.hidden, or: false)
         targeted = try c.decode(.targeted, or: true)
         rippleMode = try c.decode(.rippleMode, or: .cut)
-        mendSeams()
-    }
-
-    /// Times are saved to the microsecond and read back on the 48 kHz
-    /// sample grid, and an NTSC frame (29.97, 59.94) isn't a whole number
-    /// of samples. So two clips cut on such a frame can read back a sample
-    /// apart. An overlap is tidied by the next edit's `closeSlivers`, but a
-    /// gap under a transition fails validation ("joins clips that don't
-    /// meet"), so every later edit was refused. This closes that gap, and
-    /// only that: the earlier clip's tail moves out to where the later one
-    /// starts, leaving the later clip (and the source frame it starts on)
-    /// alone. A track like that fails validation, so nothing that read
-    /// back valid before reads any differently.
-    mutating func mendSeams() {
-        let slack = Time(flicks: 2 * Time.flicksPerSample48k)
-        for transition in transitions {
-            guard let from = transition.fromClipID.flatMap(index(ofClip:)),
-                  let to = transition.toClipID.flatMap(index(ofClip:)) else { continue }
-            let end = clips[from].end
-            let start = clips[to].start
-            let gap = start - end
-            guard gap > .zero, gap <= slack, !clips.contains(where: { $0.start >= end && $0.start < start }) else { continue }
-            clips[from].moveTail(to: start)
-        }
     }
 }
 

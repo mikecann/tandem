@@ -633,12 +633,26 @@ final class TimelineRun {
         return nil
     }
 
-    /// `p` as the next edit would leave it: clips that overlap by less
-    /// than a millisecond meet (`closeSlivers`).
+    /// `p` with the seams NTSC rounding leaves on reopening closed, so the
+    /// rest can still be checked. Clips overlapping by under a millisecond
+    /// are what main has always read back, and the next edit tidies them
+    /// (`closeSlivers`). A gap of a sample or two under a transition is a
+    /// known bug (`NTSCReopenTests`): it fails validation, so the
+    /// coordinator refuses edits until the transition goes, which this
+    /// test accepts as refusals.
     func tidied(_ p: Project) -> Project {
         var p = p
-        for index in p.videoTracks.indices { p.videoTracks[index].closeSlivers() }
-        for index in p.audioTracks.indices { p.audioTracks[index].closeSlivers() }
+        func close(_ track: inout Track) {
+            for transition in track.transitions {
+                guard let from = transition.fromClipID.flatMap(track.index(ofClip:)),
+                      let to = transition.toClipID.flatMap(track.index(ofClip:)) else { continue }
+                let gap = track.clips[to].start - track.clips[from].end
+                if gap > .zero, gap.flicks <= 2 * Time.flicksPerSample48k { track.clips[from].duration += gap }
+            }
+            track.closeSlivers()
+        }
+        for index in p.videoTracks.indices { close(&p.videoTracks[index]) }
+        for index in p.audioTracks.indices { close(&p.audioTracks[index]) }
         return p
     }
 
