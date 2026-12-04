@@ -728,3 +728,31 @@ final class MarkerPatchTests: XCTestCase {
         XCTAssertEqual(marker.duration, .zero)
     }
 }
+
+final class MarkerReplayTests: XCTestCase {
+    /// From review: a journal entry an older Tandem wrote took a patch to
+    /// -0.00002 as it was, and later entries may depend on the marker being
+    /// there (a section card inserted for it, clear of a locked card at 0).
+    /// So it replays as it was, and only entries this Tandem wrote clamp.
+    func testOldJournalEntriesReplayMarkerPatchesAsTheyWere() throws {
+        let (_, c) = try Fixture.edited()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("marker-replay-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let journal = ProjectJournal(url: folder.appendingPathComponent("journal.jsonl"))
+        let patch = EditBatch(label: "Move marker", commands: [.updateMarker(markerID: "mk_s2", patch: .object(["time": .number(-0.00002)]))])
+
+        journal.append(batch: patch, revision: 1, seed: 1)
+        let now = try XCTUnwrap(try journal.recover(project: c.project, revision: 0))
+        XCTAssertEqual(now.project.markers.first { $0.id == "mk_s2" }?.time, .zero, "this Tandem's entry clamps on replay too")
+
+        // The same entry as an older Tandem wrote it: no clampsMarkers.
+        journal.truncate()
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let old = ProjectJournal.Entry(revision: 1, date: Date(), batch: patch, seed: 1, snapshot: nil, reason: nil, schemaVersion: Project.currentSchemaVersion)
+        try (encoder.encode(old) + Data([0x0A])).write(to: journal.url)
+        let then = try XCTUnwrap(try journal.recover(project: c.project, revision: 0))
+        XCTAssertLessThan(try XCTUnwrap(then.project.markers.first { $0.id == "mk_s2" }?.time), .zero, "an older entry replays as that Tandem made it")
+    }
+}

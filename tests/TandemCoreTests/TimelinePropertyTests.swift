@@ -699,17 +699,29 @@ final class TimelineRun {
                 return fail(index, "journal", "crash recovery ends at revision \(recovered.revision), not \(coordinator.revision)")
             }
         } catch {
-            // Known, and on main before this: at NTSC rates an undo
-            // snapshot reads back with cuts a sample out, and replaying a
-            // later edit against it can stop ("already has a clip", "couldn't
-            // cut"). Seed 10001: cutRanges, placeSynced, undo, placeSynced.
-            // Fixing it means saving NTSC times exactly, which old files and
-            // journals don't. Recovery that runs must still rebuild the same
-            // project, and at whole-sample rates every failure counts.
-            if !exact, "\(error)".contains("Recovery stopped") { return nil }
+            // Known (`NTSCReopenTests`): at NTSC rates a save or snapshot
+            // reads back with cuts a sample out, and replaying a later edit
+            // against it can stop on the edges that moved: a clip a sample
+            // long in the way, a cut that no longer lands inside a clip,
+            // clips that no longer meet. Seed 10001: cutRanges, placeSynced,
+            // undo, placeSynced. Only those stops are let through. Any other
+            // (a clip not found, a lock, a privacy refusal) still fails, as
+            // does recovery that runs and rebuilds a different project, and
+            // at whole-sample rates every failure counts.
+            if !exact, Self.isNTSCRounding(error) { return nil }
             return fail(index, "journal", "crash recovery failed: \(error)")
         }
         return nil
+    }
+
+    /// A replay stopped by an edge an NTSC save moved by a sample, by the
+    /// messages those stops give.
+    static func isNTSCRounding(_ error: Error) -> Bool {
+        let text = "\(error)"
+        guard text.contains("Recovery stopped") else { return false }
+        // A transition whose clips no longer meet is dropped on replay, so
+        // a later edit to it finds nothing (seed 10004).
+        return ["already has a clip between", "couldn't cut", "don't meet", "has no duration", "overlap", "Not found: transition"].contains { text.contains($0) }
     }
 
     /// The seed the coordinator's next batch will get, without using it.

@@ -187,6 +187,9 @@ public final class ProjectJournal: @unchecked Sendable {
         /// The project schema the batch was written for. Nil for entries
         /// from before schema 2, whose titles are read the old way.
         public var schemaVersion: Int?
+        /// Written by a Tandem whose `updateMarker` keeps markers at or
+        /// after 0. Nil for older entries, which replay without that.
+        public var clampsMarkers: Bool? = nil
     }
 
     /// Where the journal is now. It follows its folder if the video folder
@@ -208,7 +211,7 @@ public final class ProjectJournal: @unchecked Sendable {
     }
 
     public func append(batch: EditBatch, revision: Int, seed: UInt64) {
-        write(Entry(revision: revision, date: Date(), batch: batch, seed: seed, snapshot: nil, reason: nil, schemaVersion: Project.currentSchemaVersion))
+        write(Entry(revision: revision, date: Date(), batch: batch, seed: seed, snapshot: nil, reason: nil, schemaVersion: Project.currentSchemaVersion, clampsMarkers: true))
     }
 
     public func appendSnapshot(project: Project, revision: Int, reason: String) {
@@ -307,6 +310,7 @@ public final class ProjectJournal: @unchecked Sendable {
                 replayed?(entry, before, current)
             } else if let batch = entry.batch {
                 var context = EditContext(seed: entry.seed ?? 0, sourceFolder: sourceFolder)
+                context.clampsMarkers = entry.clampsMarkers == true
                 var working = current
                 do {
                     try Editing.apply(batch, to: &working, context: &context)

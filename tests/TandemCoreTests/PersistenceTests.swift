@@ -210,16 +210,19 @@ final class NTSCReopenTests: XCTestCase {
             let data = try ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: c.project))
             let reopened = try JSONDecoder().decode(ProjectFile.Envelope.self, from: data).project
             let clips = try XCTUnwrap(reopened.track(named: "Screen")?.clips)
-            if (start, cut) == gap {
-                XCTExpectFailure("Known: an NTSC cut under a transition reads back with a sample's gap, and the next edit is refused")
-                assertValid(reopened)
-                XCTAssertEqual(clips[0].end, clips[1].start)
-            }
             let again = try JSONDecoder().decode(ProjectFile.Envelope.self, from: ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: reopened))).project
             XCTAssertEqual(again, reopened, "a second save changes nothing")
             let next = ProjectCoordinator(project: reopened)
-            XCTAssertNoThrow(try next.run("Edit after reopening", .addMarker(marker: Marker(time: t(5), name: "Still editable"))))
-            assertValid(next.project)
+            // Only these, in the gap case, are expected to fail, each on its
+            // own, so anything else going wrong still fails the test.
+            func known(_ check: () -> Void) {
+                if (start, cut) == gap { XCTExpectFailure("Known: an NTSC cut under a transition reads back with a sample's gap", failingBlock: check) } else { check() }
+            }
+            known { assertValid(reopened) }
+            known { XCTAssertEqual(clips[0].end, clips[1].start) }
+            let edited = Result { try next.run("Edit after reopening", .addMarker(marker: Marker(time: t(5), name: "Still editable"))) }
+            known { if case .failure(let error) = edited { XCTFail("the next edit was refused: \(error)") } }
+            known { assertValid(next.project) }
         }
     }
 }

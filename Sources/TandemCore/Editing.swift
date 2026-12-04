@@ -186,7 +186,7 @@ public enum Editing {
         case .addMarker(let marker):
             try addMarker(&project, marker, &context)
         case .updateMarker(let markerID, let patch):
-            try updateMarker(&project, markerID, patch)
+            try updateMarker(&project, markerID, patch, clamp: context.clampsMarkers)
         case .removeMarker(let markerID):
             try removeMarker(&project, markerID)
         }
@@ -1955,17 +1955,20 @@ public enum Editing {
         context.createdIDs.append(marker.id)
     }
 
-    static func updateMarker(_ p: inout Project, _ markerID: String, _ patch: JSONValue) throws {
+    static func updateMarker(_ p: inout Project, _ markerID: String, _ patch: JSONValue, clamp: Bool = true) throws {
         guard let index = p.markers.firstIndex(where: { $0.id == markerID }) else { throw EditError.notFound("marker \(markerID)") }
         try requireObject(patch, forbidden: ["id"], what: "marker")
         var marker: Marker = try JSONValue.applyMergePatch(patch, to: p.markers[index])
         // A marker is on the timeline, as `addMarker` asks, but a patch
         // could put one before the video starts (an agent's -0.00002 from
         // rounding) or give it a negative length. It goes to the start
-        // rather than being refused, so a journal from an older Tandem
-        // that took such a patch still replays.
-        marker.time = max(marker.time, .zero)
-        marker.duration = max(marker.duration, .zero)
+        // rather than being refused. A journal entry from an older Tandem,
+        // which took such a patch as it was, replays as it was (`clamp` is
+        // off), since later edits in it may depend on where it put it.
+        if clamp {
+            marker.time = max(marker.time, .zero)
+            marker.duration = max(marker.duration, .zero)
+        }
         p.markers[index] = marker
         p.markers.sort { $0.time < $1.time }
     }

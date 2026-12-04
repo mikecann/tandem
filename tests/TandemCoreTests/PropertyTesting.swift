@@ -67,7 +67,9 @@ struct PropertyFailure: Error, CustomStringConvertible {
     /// shrink keeps only changes that fail the same way, so it can't
     /// wander off to a different bug under the same invariant.
     var group: String {
-        kind + ":" + message.prefix(60).split(separator: " ").filter { $0.allSatisfy { $0.isLetter } }.joined(separator: " ")
+        // The whole message: a journal stop's real error comes after a
+        // long "Recovery stopped at edit" preamble.
+        kind + ":" + message.split(whereSeparator: { $0 == " " || $0 == ":" }).filter { $0.allSatisfy { $0.isLetter } }.joined(separator: " ")
     }
 }
 
