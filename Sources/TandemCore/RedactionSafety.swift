@@ -802,7 +802,14 @@ public enum RedactionSafety {
             TimeRange(start: clip.start + (range.start - clip.sourceStart).scaled(by: 1 / speed), end: clip.start + (range.end - clip.sourceStart).scaled(by: 1 / speed)).intersection(clip.range)
         }
         var result = sources.compactMap(timeline)
-        if frozenSources(clip.sourceStart, media: media, frame: frame).contains(where: { sample in sources.contains { $0.contains(sample) } }),
+        // The frame a piece starts on, taken from the file's frame grid. A
+        // variable rate file (Mike's screen recordings) has no grid to take
+        // it from, as `sources(of:)` says, and the compositor hides a
+        // protected region on every frame of one, so it isn't asked here.
+        // It was, and redacting a screen recording whose frames sit off the
+        // timeline's (the camera's sync offset half a frame in) was refused.
+        if media?.variableFrameRate != true,
+           frozenSources(clip.sourceStart, media: media, frame: frame).contains(where: { sample in sources.contains { $0.contains(sample) } }),
            let head = clip.range.intersection(TimeRange(start: clip.start, duration: frame)) { result.append(head) }
         let rate = FrameRate(Time.flicksPerSecond, max(1, frame.flicks))
         for hold in clip.renderedHolds(rate: rate, within: clip.range) where sources.contains(where: { $0.contains(displayedSource(hold.frame, media: media, frame: frame)) || $0.contains(heldSource(hold.frame, media: media, frame: frame)) }) {
