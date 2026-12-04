@@ -430,8 +430,8 @@ final class TimelineRun {
         case .batch(let parts):
             // Each part is worked out against the project as it stands
             // before the batch, as a client building a batch would.
-            let commands = parts.compactMap { commands(for: $0) }.flatMap { $0 }
-            return commands.isEmpty ? nil : commands
+            let all = parts.compactMap { self.commands(for: $0) }.flatMap { $0 }
+            return all.isEmpty ? nil : all
         default: return nil
         }
     }
