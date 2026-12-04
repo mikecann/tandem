@@ -678,4 +678,22 @@ final class RedactTests: XCTestCase {
             assertValid(c.project)
         }
     }
+
+    /// From the cross-lab review of the fix above: only the end of a
+    /// variable rate file's redaction goes onto its frames. Its start
+    /// stays where it was asked, as before: at twice speed from an odd
+    /// sample no sample lands on a frame there, so moving it was refused.
+    func testAVariableRateRedactionKeepsItsStart() throws {
+        var fixture = Fixture()
+        fixture.project.media[1].duration = t(100)
+        let c = ProjectCoordinator(project: fixture.project)
+        let screen = try XCTUnwrap(c.project.track(named: "Screen"))
+        let clip = Clip(content: .media(mediaID: "med_screen"), start: .zero, duration: t(20), sourceStart: Time(flicks: Time.flicksPerSample48k), speed: 2)
+        try c.run("Place", .insertClip(trackID: screen.id, clip: clip))
+        try c.run("Hide", .redact(range: TimeRange(start: t(10), end: t(20)), rect: email, mediaID: "med_screen"))
+        let copy = try XCTUnwrap(c.clips("Privacy (Screen)").first)
+        XCTAssertEqual(copy.range, TimeRange(start: t(10), end: t(20)))
+        assertCovered(c)
+        assertValid(c.project)
+    }
 }

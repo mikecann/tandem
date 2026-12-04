@@ -204,10 +204,13 @@ extension Editing {
     /// beside it and every frame the range shows is hidden, with the
     /// pieces' source times worked out as `blade` will make them. A held
     /// frame or a still keeps `span`. A variable rate file (Mike's screen
-    /// recordings) goes onto its nominal frames too: the privacy check
-    /// takes the frame a piece starts on from that grid, so a cut off it
-    /// (the camera's sync offset half a frame into the screen's) was
-    /// refused as exposing that frame. An edge that
+    /// recordings) has no frames for the copy to own, so only its end
+    /// goes out, onto its nominal frames: the privacy check takes the frame
+    /// the piece after starts on from that grid, so an end off it (the
+    /// camera's sync offset half a frame into the screen's) was refused
+    /// as exposing that frame. Its start stays, as nothing checks the
+    /// frame the piece before ends on, and moving it could find no sample
+    /// on a frame at some speeds. An edge that
     /// comes within a frame of the clip's goes to it, as in `redact`, unless
     /// `snapToEdges` is off: a piece's edge cut for another clip isn't one
     /// to move to, as it may split one of this clip's frames.
@@ -235,7 +238,7 @@ extension Editing {
         }
 
         var start = span.start
-        if start > clip.start {
+        if start > clip.start, media.variableFrameRate != true {
             let first = (clip.sourceTime(atTimelineTime: asked.start) + delay).frameIndex(at: fileRate)
             var found: Time?
             search: for index in stride(from: first, to: first - 8, by: -1) {

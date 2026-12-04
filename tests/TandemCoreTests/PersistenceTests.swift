@@ -180,11 +180,12 @@ final class BackupPolicyTests: XCTestCase {
 
 final class ReopenRoundingTests: XCTestCase {
     /// Found by the timeline property tests. An NTSC frame isn't a whole
-    /// number of 48 kHz samples, so a clip cut on frames in a 59.94 fps
-    /// project could read back ending a sample either side of where the
-    /// next one starts. The reopened project failed validation, and where
-    /// that left a sample's gap under a transition ("joins clips that
-    /// don't meet"), every edit after reopening was refused.
+    /// number of 48 kHz samples, and times read back on the nearest sample,
+    /// so a clip cut on frames in a 59.94 fps project could read back
+    /// ending a sample either side of where the next one starts. The
+    /// reopened project failed validation, and where that left a sample's
+    /// gap under a transition ("joins clips that don't meet"), every edit
+    /// after reopening was refused. Times off the grid now save in full.
     func testClipsCutOnNTSCFramesStillMeetAfterReopening() throws {
         let rate = FrameRate(60000, 1001)
         func saved(_ time: Time) -> Time { Time(seconds: (time.seconds * 1_000_000).rounded() / 1_000_000) }
@@ -207,11 +208,45 @@ final class ReopenRoundingTests: XCTestCase {
             assertValid(reopened)
             let clips = try XCTUnwrap(reopened.track(named: "Screen")?.clips)
             XCTAssertEqual(clips[0].end, clips[1].start)
-            XCTAssertLessThanOrEqual(abs(clips[1].start.flicks - cut.flicks), Time.flicksPerSample48k / 2, "on the sample nearest the cut")
+            XCTAssertEqual(clips[1].start, cut, "on the frame, as it was saved")
+            XCTAssertEqual(reopened, c.project)
             let again = try JSONDecoder().decode(ProjectFile.Envelope.self, from: ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: reopened))).project
             XCTAssertEqual(again, reopened, "a second save changes nothing")
             let next = ProjectCoordinator(project: reopened)
             XCTAssertNoThrow(try next.run("Edit after reopening", .addMarker(marker: Marker(time: t(5), name: "Still editable"))))
         }
+    }
+
+    /// Every time an edit can make reads back exactly: on the sample grid
+    /// to six decimals as before, NTSC frames and other times off it in
+    /// full. What an agent sends still goes onto the grid.
+    func testTimesReadBackExactly() throws {
+        func roundTrip(_ time: Time) throws -> Time {
+            try JSONDecoder().decode([Time].self, from: JSONEncoder().encode([time]))[0]
+        }
+        for rate in [FrameRate(30000, 1001), FrameRate(60000, 1001), FrameRate(24000, 1001), .fps30, .fps25] {
+            for frame in Int64(0)...20_000 {
+                let time = Time.frames(frame, at: rate)
+                XCTAssertEqual(try roundTrip(time), time, "frame \(frame) at \(rate.numerator)/\(rate.denominator)")
+                XCTAssertEqual(try roundTrip(-time), -time)
+                XCTAssertEqual(try roundTrip(time + Time(flicks: Time.flicksPerSample48k * 7)), time + Time(flicks: Time.flicksPerSample48k * 7))
+            }
+        }
+        for flicks: Int64 in [1, -1, 735, 14_699, 14_701, 705_600_000 * 3600 * 30 + 1] {
+            XCTAssertEqual(try roundTrip(Time(flicks: flicks)), Time(flicks: flicks))
+        }
+        // A time on the grid is written as it always was.
+        XCTAssertEqual(String(data: try JSONEncoder().encode([Time(seconds: 83.5), Time(seconds: 1.0 / 3)]), encoding: .utf8), "[83.5,0.333333]")
+        // What a file says reads as it says: on the grid when it's within
+        // a microsecond of a sample (everything an older Tandem saved), and
+        // otherwise to the flick.
+        let typed = try JSONDecoder().decode([Time].self, from: Data("[0.333333, 12.3456]".utf8))
+        XCTAssertEqual(typed, [Time(seconds: 0.333333), Time(flicks: 8_711_055_360)])
+        // An agent's request always goes onto the grid.
+        let decoder = JSONDecoder()
+        decoder.userInfo[Time.requestKey] = true
+        let ntsc = Time.frames(3, at: FrameRate(30000, 1001))
+        let requested = try decoder.decode([Time].self, from: JSONEncoder().encode([ntsc]))[0]
+        XCTAssertEqual(requested.flicks % Time.flicksPerSample48k, 0)
     }
 }

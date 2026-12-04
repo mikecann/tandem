@@ -713,3 +713,18 @@ final class TrackNameTests: XCTestCase {
         }
     }
 }
+
+final class MarkerPatchTests: XCTestCase {
+    /// Found by the timeline property tests: `addMarker` refused a time
+    /// before 0, but a patch could move a marker there (an agent's
+    /// -0.00002 from rounding) or give it a negative length.
+    func testAPatchCantPutAMarkerBeforeTheStart() throws {
+        let (_, c) = try Fixture.edited()
+        for patch: JSONValue in [.object(["time": .number(-0.00002)]), .object(["time": .number(-5)]), .object(["duration": .number(-1)])] {
+            XCTAssertThrowsError(try c.run("Move marker", .updateMarker(markerID: "mk_s2", patch: patch)))
+        }
+        XCTAssertEqual(c.project.markers.first { $0.id == "mk_s2" }?.time, t(30))
+        try c.run("Move marker", .updateMarker(markerID: "mk_s2", patch: .object(["time": .number(0)])))
+        XCTAssertEqual(c.project.markers.first { $0.id == "mk_s2" }?.time, .zero)
+    }
+}

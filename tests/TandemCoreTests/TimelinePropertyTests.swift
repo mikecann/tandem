@@ -349,16 +349,8 @@ final class TimelineRun {
     var ids = 0
     let seedSource = UnsafeSeeds(SplitMix64(seed: 0x7A4D_E3))
     var log: [String] = []
-    /// Whether a save must give back exactly what it saved. At NTSC rates
-    /// a frame isn't a whole number of 48 kHz samples, which is what
-    /// times are saved to, so a save may move a time by up to half a
-    /// sample (10 µs; `Time`'s docs). There, what has to hold is that the
-    /// project still validates, its clips are where they were to within
-    /// that rounding, and a second save changes nothing.
-    let exact: Bool
 
     init(setup: TimelineSetup) throws {
-        exact = setup.frameRate.frameDuration.flicks % Time.flicksPerSample48k == 0
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("tandem-prop-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         url = folder.appendingPathComponent("Prop.tandem")
@@ -581,13 +573,7 @@ final class TimelineRun {
                 return fail(index, "persistence", "the project reads back different: \(problem)")
             }
             let again = try encoder.encode(decoded)
-            if exact, again != data { return fail(index, "persistence", "saving the read-back project writes different bytes") }
-            if !exact {
-                let twice = try JSONDecoder().decode(ProjectFile.Envelope.self, from: again)
-                if twice.project != decoded.project {
-                    return fail(index, "persistence", "a second save moves things again: \(firstDifference(decoded.project, twice.project) ?? "?")")
-                }
-            }
+            if again != data { return fail(index, "persistence", "saving the read-back project writes different bytes") }
             let migrated = try PropertyStats.shared.time("migrate") { try ProjectFile.migrate(decoded.project) }
             if let problem = differs(decoded.project, migrated) {
                 return fail(index, "persistence", "reopening would change the project: \(problem)")
@@ -605,19 +591,9 @@ final class TimelineRun {
     }
 
     /// How `read` (through a save, or rebuilt from one) differs from
-    /// `saved`, or nil when it's what a save must give back.
+    /// `saved`, or nil when it's the same.
     func differs(_ saved: Project, _ read: Project) -> String? {
-        if saved == read { return nil }
-        if exact { return firstDifference(saved, read) ?? "?" }
-        if let error = ProjectValidator.validate(read).first(where: { $0.severity == .error }) {
-            return "it no longer validates: \(error.message)"
-        }
-        // Two samples: a time rounded by a save, and one worked out from
-        // rounded times (`renderedHolds` allows the same).
-        if let difference = firstDifference(saved, read, timeTolerance: 2 * Time.flicksPerSample48k) {
-            return "beyond rounding: \(difference)"
-        }
-        return nil
+        saved == read ? nil : firstDifference(saved, read) ?? "?"
     }
 
     /// What the validator doesn't check but must hold anyway.
@@ -721,7 +697,8 @@ final class TimelinePropertyTests: XCTestCase {
     }
 
     /// NTSC rates: what an EDL import or a 29.97 fps project gets. Their
-    /// frames don't fall on the 48 kHz samples times are saved on.
+    /// frames don't fall on the 48 kHz samples most times are saved on
+    /// (`Time.encode`).
     func testRandomEditsKeepAnNTSCTimelineWhole() {
         let seeds = propertySeeds(base: 10_001, count: 8)
         for found in property(rates: [FrameRate(30000, 1001), FrameRate(24000, 1001), FrameRate(60000, 1001)]).check(seeds: seeds, length: 50...200, keepGoing: propertyDeepFuzz) {
