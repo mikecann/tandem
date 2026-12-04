@@ -210,16 +210,29 @@ final class NTSCReopenTests: XCTestCase {
             let data = try ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: c.project))
             let reopened = try JSONDecoder().decode(ProjectFile.Envelope.self, from: data).project
             let clips = try XCTUnwrap(reopened.track(named: "Screen")?.clips)
-            if (start, cut) == gap {
-                XCTExpectFailure("Known: an NTSC cut under a transition reads back with a sample's gap, and the next edit is refused")
-                assertValid(reopened)
-                XCTAssertEqual(clips[0].end, clips[1].start)
-            }
             let again = try JSONDecoder().decode(ProjectFile.Envelope.self, from: ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: reopened))).project
             XCTAssertEqual(again, reopened, "a second save changes nothing")
             let next = ProjectCoordinator(project: reopened)
-            XCTAssertNoThrow(try next.run("Edit after reopening", .addMarker(marker: Marker(time: t(5), name: "Still editable"))))
-            assertValid(next.project)
+            // Only these, in the gap case, are expected to fail, each on its
+            // own, so anything else going wrong still fails the test.
+            // Only the failure each check expects, so a different one shows.
+            func known(_ expected: String = "don't meet", _ check: () -> Void) {
+                guard (start, cut) == gap else { return check() }
+                let options = XCTExpectedFailure.Options()
+                options.issueMatcher = { $0.compactDescription.contains(expected) }
+                XCTExpectFailure("Known: an NTSC cut under a transition reads back with a sample's gap", options: options, failingBlock: check)
+            }
+            // An overlap reads back invalid until the next edit tidies it,
+            // as it always has; a gap is the known bug.
+            if (start, cut) == gap {
+                known { assertValid(reopened) }
+                known("is not equal to") { XCTAssertEqual(clips[0].end, clips[1].start) }
+            }
+            let edited = Result { try next.run("Edit after reopening", .addMarker(marker: Marker(time: t(5), name: "Still editable"))) }
+            known { if case .failure(let error) = edited { XCTFail("the next edit was refused: \(error)") } }
+            // And refused for the known reason, not some other.
+            if case .failure(let error) = edited { XCTAssertTrue("\(error)".contains("don't meet"), "\(error)") }
+            known { assertValid(next.project) }
         }
     }
 }

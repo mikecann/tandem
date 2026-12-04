@@ -278,4 +278,52 @@ final class DragPlannerTests: XCTestCase {
         session.update(DragPointer(deltaX: 1, y: lane(f, "B-roll").midY), travelled: 1)
         XCTAssertNil(session.finish())
     }
+
+    /// From review: a session works out what it snaps to once, on its first
+    /// snapping pointer move, and every later move uses that. Each move must
+    /// still plan exactly as planning it from scratch would, with Shift
+    /// turning snapping off and on mid-drag, for every kind of drag.
+    func testASessionPlansEachMoveAsPlanningItAfreshWould() throws {
+        let f = try AppFixture()
+        try f.blade(at: [10])
+        let camera = f.clip("Camera", 0), next = f.clip("Camera", 1), broll = f.clip("B-roll")
+        try f.apply(EditBatch(label: "Dissolve", commands: [.addTransition(trackID: f.track("Camera").id, transition: Transition(id: "tr_drag", type: .dissolve, duration: t(1), fromClipID: camera.id, toClipID: next.id))]))
+        let kinds: [DragKind] = [
+            .transitionLength(transitionID: "tr_drag", edge: .end),
+            .move(clipIDs: [broll.id], anchorClipID: broll.id),
+            .trim(clipID: broll.id, edge: .end, ripple: false, includeLinked: true),
+            .trim(clipID: camera.id, edge: .start, ripple: true, includeLinked: true),
+            .roll(leftClipID: camera.id, rightClipID: next.id),
+            .slip(clipID: broll.id, includeLinked: true),
+            .slide(clipID: broll.id),
+        ]
+        let lanes = [lane(f, "B-roll").midY, lane(f, "Graphics").midY, lane(f, "Camera").midY]
+        var random = SplitMix64(seed: 148)
+        for kind in kinds {
+            var snapped = 0
+            // Mostly short moves, as edges only go so far (a transition's
+            // a little way from its cut), with playheads in their reach.
+            for playhead in [t(11), t(21), t(24), t(26), t(31)] {
+                let drag = context(f, playhead: playhead)
+                var session = DragSession(kind: kind, context: drag)
+                for step in 0..<40 {
+                    let pointer = DragPointer(deltaX: CGFloat(Int.random(in: Int.random(in: 0..<4, using: &random) == 0 ? -250...250 : -40...40, using: &random)),
+                                              y: lanes[Int.random(in: 0..<lanes.count, using: &random)],
+                                              // Sometimes from the very first move, so
+                                              // the targets are worked out later.
+                                              invertSnap: Int.random(in: 0..<4, using: &random) == 0)
+                    session.update(pointer, travelled: abs(pointer.deltaX))
+                    let fresh = DragPlanner.plan(kind, pointer: pointer, context: drag)
+                    // A move the edit can't make keeps the last good plan.
+                    guard fresh.batch == nil || EditPreview.apply(fresh.batch!, to: drag.project, files: RedactionSafety.FileLookups()) != nil else { continue }
+                    XCTAssertEqual(session.plan, fresh, "\(kind), move \(step + 1): \(pointer)")
+                    if fresh.snappedTo != nil { snapped += 1 }
+                }
+            }
+            // A slip moves the picture inside the clip, not an edge, so it
+            // doesn't snap; every other kind must, so its targets are tested.
+            if case .slip = kind { continue }
+            XCTAssertGreaterThan(snapped, 0, "\(kind) snaps at least once, so its targets are tested")
+        }
+    }
 }

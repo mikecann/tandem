@@ -149,9 +149,11 @@ func timeHotPath(_ name: String, runs: Int = 7, _ body: () throws -> Void) rethr
 }
 
 /// Regression guards for the edit paths that run on every commit and every
-/// drag preview, on a long project. The bounds are generous; the printed
-/// medians are the numbers to compare. They skip on CI like other timing
-/// tests (`skipTimingSensitiveTestOnCI`).
+/// drag preview, on a long project. Each bound sits between the time it
+/// takes now and what it took before the speedups (#148), both measured on
+/// the M5 at background priority, so losing one fails here; the printed
+/// medians are the numbers to compare. They
+/// skip on CI like other timing tests (`skipTimingSensitiveTestOnCI`).
 final class HotPathBenchmarks: XCTestCase {
     nonisolated(unsafe) static var cached: Project?
     func long() throws -> Project {
@@ -166,7 +168,7 @@ final class HotPathBenchmarks: XCTestCase {
         let p = try long()
         XCTAssertGreaterThan(LongProject.clipCount(p), 3_000)
         let median = try timeHotPath("validate (\(LongProject.clipCount(p)) clips)", runs: 21) { _ = ProjectValidator.validate(p) }
-        XCTAssertLessThan(median, 1)
+        XCTAssertLessThan(median, 0.004, "main took about 8 ms")
     }
 
     /// What the app does with an ordinary edit: a commit through the
@@ -191,7 +193,7 @@ final class HotPathBenchmarks: XCTestCase {
             try? c.apply(EditBatch(label: "Retype", commands: [.updateClip(clipID: "clip_caption_500", patch: .object(["content": .object(["text": .object(["text": .string("New words \(UUID().uuidString)")])])]))]))
         }
         XCTAssertEqual(c.revision, 21, "every edit committed")
-        for median in [move, trim, caption] { XCTAssertLessThan(median, 2) }
+        for median in [move, trim, caption] { XCTAssertLessThan(median, 0.04, "main took about 190 ms") }
     }
 
     /// What each pointer move of a drag does: plan aside, it previews the
@@ -215,7 +217,7 @@ final class HotPathBenchmarks: XCTestCase {
         let trim = try timeHotPath("preview: trim a linked take piece") {
             try preview([.trim(clipID: "clip_camera_300", edge: .end, to: p.clip("clip_camera_300")!.end - t(0.2))])
         }
-        for median in [shot, sound, trim] { XCTAssertLessThan(median, 2) }
+        for median in [shot, sound, trim] { XCTAssertLessThan(median, 0.025, "main took about 130 ms") }
     }
 
     /// Commands that touch many clips at once.
@@ -233,7 +235,8 @@ final class HotPathBenchmarks: XCTestCase {
         let ripple = try timeHotPath("ripple delete a range") { try batch("Ripple", [.rippleDeleteRange(range: TimeRange(start: t(5_000), duration: t(30)))]) }
         let removed = (200..<300).map { "clip_caption_\($0)" }
         let remove = try timeHotPath("remove 100 captions") { try batch("Remove", [.removeClips(clipIDs: removed)]) }
-        for median in [blade, cut, ripple, remove] { XCTAssertLessThan(median, 10) }
+        for median in [blade, ripple, remove] { XCTAssertLessThan(median, 0.04, "main took about 155 ms") }
+        XCTAssertLessThan(cut, 0.14, "main took about 375 ms")
     }
 
     /// What opening the project (and recovering a journal snapshot) does
@@ -244,7 +247,7 @@ final class HotPathBenchmarks: XCTestCase {
         let folder = try LongProject.folder(for: p)
         defer { try? FileManager.default.removeItem(at: folder) }
         let median = try timeHotPath("migrate on load") { _ = try ProjectFile.migrate(p, sourceFolder: folder) }
-        XCTAssertLessThan(median, 5)
+        XCTAssertLessThan(median, 0.02, "main took about 65 ms")
     }
 
     func testSavingAndLoadingALongProject() throws {

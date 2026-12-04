@@ -728,3 +728,77 @@ final class MarkerPatchTests: XCTestCase {
         XCTAssertEqual(marker.duration, .zero)
     }
 }
+
+final class MarkerReplayTests: XCTestCase {
+    /// From review: clamping inside `updateMarker` changed how an older
+    /// Tandem's journal entry replays (it took a patch to -0.00002 as it
+    /// was, and a later entry may depend on where that put the marker). So
+    /// the coordinator clamps the patch before journaling it, and replay
+    /// applies every entry as it was written.
+    func testTheJournalKeepsMarkerPatchesAsTheyRan() throws {
+        let (_, c) = try Fixture.edited()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("marker-replay-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let journal = ProjectJournal(url: folder.appendingPathComponent("journal.jsonl"))
+        let start = c.project, revision = c.revision
+        let live = ProjectCoordinator(project: start, revision: revision, journal: journal)
+        try live.run("Move marker", .updateMarker(markerID: "mk_s2", patch: .object(["time": .number(-0.00002), "duration": .number(-1)])))
+        let moved = try XCTUnwrap(live.project.markers.first { $0.id == "mk_s2" })
+        XCTAssertEqual(moved.time, .zero)
+        XCTAssertEqual(moved.duration, .zero)
+        let entry = try XCTUnwrap(journal.entries(after: revision).first?.batch)
+        XCTAssertEqual(entry.commands, [.updateMarker(markerID: "mk_s2", patch: .object(["time": .number(0), "duration": .number(0)]))], "the journal holds the patch as it ran")
+        let recovered = try XCTUnwrap(try journal.recover(project: start, revision: revision))
+        XCTAssertEqual(recovered.project, live.project)
+
+        // An older Tandem's entry, with the patch as it took it.
+        journal.truncate()
+        journal.append(batch: EditBatch(label: "Move marker", commands: [.updateMarker(markerID: "mk_s2", patch: .object(["time": .number(-0.00002)]))]), revision: revision + 1, seed: 1)
+        let then = try XCTUnwrap(try journal.recover(project: start, revision: revision))
+        XCTAssertLessThan(try XCTUnwrap(then.project.markers.first { $0.id == "mk_s2" }?.time), .zero, "an older entry replays as that Tandem made it")
+
+        // The next patch to that marker, even just a rename, brings it back.
+        let reopened = ProjectCoordinator(project: then.project, revision: then.revision)
+        try reopened.run("Rename", .updateMarker(markerID: "mk_s2", patch: .object(["name": .string("Intro")])))
+        let renamed = try XCTUnwrap(reopened.project.markers.first { $0.id == "mk_s2" })
+        XCTAssertEqual(renamed.time, .zero)
+        XCTAssertEqual(renamed.name, "Intro")
+
+        // Judged against what the batch's earlier commands left: moved
+        // back onto the timeline, then renamed, it stays where it was put.
+        let again = ProjectCoordinator(project: then.project, revision: then.revision)
+        try again.apply(EditBatch(label: "Fix", commands: [
+            .updateMarker(markerID: "mk_s2", patch: .object(["time": .number(12), "duration": .number(3)])),
+            .updateMarker(markerID: "mk_s2", patch: .object(["name": .string("Intro")])),
+        ]))
+        let fixed = try XCTUnwrap(again.project.markers.first { $0.id == "mk_s2" })
+        XCTAssertEqual(fixed.time, t(12))
+        XCTAssertEqual(fixed.duration, t(3))
+
+        // Same for one taken out and put back under the same id.
+        let replaced = ProjectCoordinator(project: then.project, revision: then.revision)
+        try replaced.apply(EditBatch(label: "Replace", commands: [
+            .removeMarker(markerID: "mk_s2"),
+            .addMarker(marker: Marker(id: "mk_s2", time: t(12), duration: t(3), name: "Section")),
+            .updateMarker(markerID: "mk_s2", patch: .object(["name": .string("Intro")])),
+        ]))
+        let readded = try XCTUnwrap(replaced.project.markers.first { $0.id == "mk_s2" })
+        XCTAssertEqual(readded.time, t(12))
+        XCTAssertEqual(readded.duration, t(3))
+        XCTAssertEqual(readded.name, "Intro")
+
+        // And for one an earlier edit moved, like a ripple.
+        let rippled = ProjectCoordinator(project: then.project, revision: then.revision)
+        try rippled.apply(EditBatch(label: "Room", commands: [
+            .insertTime(at: t(-1), duration: t(4)),
+            .updateMarker(markerID: "mk_s2", patch: .object(["name": .string("Intro")])),
+        ]))
+        let pushed = try XCTUnwrap(rippled.project.markers.first { $0.id == "mk_s2" })
+        XCTAssertEqual(pushed.time.seconds, 4 - 0.00002, accuracy: 0.000001)
+        XCTAssertEqual(pushed.name, "Intro")
+
+        // Only a number below 0 goes to 0; one that isn't a number is still refused.
+        XCTAssertThrowsError(try rippled.run("Move", .updateMarker(markerID: "mk_s2", patch: .object(["time": .number(-.infinity)]))))
+    }
+}
