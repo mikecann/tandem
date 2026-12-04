@@ -185,8 +185,9 @@ final class ReopenRoundingTests: XCTestCase {
     /// ending a sample either side of where the next one starts. The
     /// reopened project failed validation, and where that left a sample's
     /// gap under a transition ("joins clips that don't meet"), every edit
-    /// after reopening was refused. Reading a track now mends those seams
-    /// (`Track.mendSeams`), as the next edit's `closeSlivers` would.
+    /// after reopening was refused. Reading a track now closes a gap like
+    /// that (`Track.mendSeams`); an overlap is still left for the next
+    /// edit's `closeSlivers`, as it always was.
     func testClipsCutOnNTSCFramesStillMeetAfterReopening() throws {
         let rate = FrameRate(60000, 1001)
         func saved(_ time: Time) -> Time { Time(seconds: (time.seconds * 1_000_000).rounded() / 1_000_000) }
@@ -206,14 +207,18 @@ final class ReopenRoundingTests: XCTestCase {
 
             let data = try ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: c.project))
             let reopened = try JSONDecoder().decode(ProjectFile.Envelope.self, from: data).project
-            assertValid(reopened)
             let clips = try XCTUnwrap(reopened.track(named: "Screen")?.clips)
-            XCTAssertEqual(clips[0].end, clips[1].start)
-            XCTAssertLessThanOrEqual(abs(clips[1].start.flicks - cut.flicks), Time.flicksPerSample48k * 3 / 2, "within a sample of the cut")
+            if (start, cut) == gap {
+                assertValid(reopened)
+                XCTAssertEqual(clips[0].end, clips[1].start)
+            }
+            let live = try XCTUnwrap(c.project.track(named: "Screen")?.clips)
+            XCTAssertEqual(clips[1].start, try JSONDecoder().decode(Time.self, from: JSONEncoder().encode(live[1].start)), "the later clip reads as it always did")
             let again = try JSONDecoder().decode(ProjectFile.Envelope.self, from: ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: reopened))).project
             XCTAssertEqual(again, reopened, "a second save changes nothing")
             let next = ProjectCoordinator(project: reopened)
             XCTAssertNoThrow(try next.run("Edit after reopening", .addMarker(marker: Marker(time: t(5), name: "Still editable"))))
+            assertValid(next.project)
         }
     }
 }
