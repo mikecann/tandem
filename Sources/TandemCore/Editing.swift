@@ -186,7 +186,7 @@ public enum Editing {
         case .addMarker(let marker):
             try addMarker(&project, marker, &context)
         case .updateMarker(let markerID, let patch):
-            try updateMarker(&project, markerID, patch, clamp: context.clampsMarkers)
+            try updateMarker(&project, markerID, patch)
         case .removeMarker(let markerID):
             try removeMarker(&project, markerID)
         }
@@ -1955,20 +1955,33 @@ public enum Editing {
         context.createdIDs.append(marker.id)
     }
 
-    static func updateMarker(_ p: inout Project, _ markerID: String, _ patch: JSONValue, clamp: Bool = true) throws {
+    /// `batch` with each `updateMarker` patch kept on the timeline: a time
+    /// or length below 0 (an agent's -0.00002 from rounding) becomes 0, as
+    /// `addMarker` would have it. The coordinator does this before it
+    /// applies and journals a batch, so the journal holds the patch as it
+    /// ran and every Tandem replays it the same way. `updateMarker` itself
+    /// takes a patch as it is, so older journals replay as they were made.
+    public static func keepingMarkersOnTheTimeline(_ batch: EditBatch) -> EditBatch {
+        func clamped(_ patch: JSONValue) -> JSONValue {
+            guard case .object(var fields) = patch else { return patch }
+            for key in ["time", "duration"] {
+                if case .number(let value)? = fields[key], value < 0 { fields[key] = .number(0) }
+            }
+            return .object(fields)
+        }
+        guard batch.commands.contains(where: { if case .updateMarker = $0 { return true } else { return false } }) else { return batch }
+        var kept = batch
+        kept.commands = batch.commands.map { command in
+            if case .updateMarker(let markerID, let patch) = command { return .updateMarker(markerID: markerID, patch: clamped(patch)) }
+            return command
+        }
+        return kept
+    }
+
+    static func updateMarker(_ p: inout Project, _ markerID: String, _ patch: JSONValue) throws {
         guard let index = p.markers.firstIndex(where: { $0.id == markerID }) else { throw EditError.notFound("marker \(markerID)") }
         try requireObject(patch, forbidden: ["id"], what: "marker")
         var marker: Marker = try JSONValue.applyMergePatch(patch, to: p.markers[index])
-        // A marker is on the timeline, as `addMarker` asks, but a patch
-        // could put one before the video starts (an agent's -0.00002 from
-        // rounding) or give it a negative length. It goes to the start
-        // rather than being refused. A journal entry from an older Tandem,
-        // which took such a patch as it was, replays as it was (`clamp` is
-        // off), since later edits in it may depend on where it put it.
-        if clamp {
-            marker.time = max(marker.time, .zero)
-            marker.duration = max(marker.duration, .zero)
-        }
         p.markers[index] = marker
         p.markers.sort { $0.time < $1.time }
     }

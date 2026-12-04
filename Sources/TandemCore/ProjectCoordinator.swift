@@ -134,7 +134,7 @@ public final class ProjectCoordinator: @unchecked Sendable {
 
     @discardableResult
     public func apply(_ submitted: EditBatch) throws -> CommitResult {
-        let batch = measuring(submitted)
+        let batch = Editing.keepingMarkersOnTheTimeline(measuring(submitted))
         return try queue.sync {
             if let key = batch.idempotencyKey, let previous = idempotencyResults[key] {
                 return previous

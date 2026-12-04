@@ -287,7 +287,9 @@ final class DragPlannerTests: XCTestCase {
         let f = try AppFixture()
         try f.blade(at: [10])
         let camera = f.clip("Camera", 0), next = f.clip("Camera", 1), broll = f.clip("B-roll")
+        try f.apply(EditBatch(label: "Dissolve", commands: [.addTransition(trackID: f.track("Camera").id, transition: Transition(id: "tr_drag", type: .dissolve, duration: t(1), fromClipID: camera.id, toClipID: next.id))]))
         let kinds: [DragKind] = [
+            .transitionLength(transitionID: "tr_drag", edge: .end),
             .move(clipIDs: [broll.id], anchorClipID: broll.id),
             .trim(clipID: broll.id, edge: .end, ripple: false, includeLinked: true),
             .trim(clipID: camera.id, edge: .start, ripple: true, includeLinked: true),
@@ -297,15 +299,17 @@ final class DragPlannerTests: XCTestCase {
         ]
         let lanes = [lane(f, "B-roll").midY, lane(f, "Graphics").midY, lane(f, "Camera").midY]
         var random = SplitMix64(seed: 148)
-        var snapped = 0
         for kind in kinds {
+            var snapped = 0
             for playhead in [t(24), t(31)] {
                 let drag = context(f, playhead: playhead)
                 var session = DragSession(kind: kind, context: drag)
                 for step in 0..<40 {
                     let pointer = DragPointer(deltaX: CGFloat(Int.random(in: -250...250, using: &random)),
                                               y: lanes[Int.random(in: 0..<lanes.count, using: &random)],
-                                              invertSnap: step > 0 && Int.random(in: 0..<4, using: &random) == 0)
+                                              // Sometimes from the very first move, so
+                                              // the targets are worked out later.
+                                              invertSnap: Int.random(in: 0..<4, using: &random) == 0)
                     session.update(pointer, travelled: abs(pointer.deltaX))
                     let fresh = DragPlanner.plan(kind, pointer: pointer, context: drag)
                     // A move the edit can't make keeps the last good plan.
@@ -314,7 +318,7 @@ final class DragPlannerTests: XCTestCase {
                     if fresh.snappedTo != nil { snapped += 1 }
                 }
             }
+            XCTAssertGreaterThan(snapped, 0, "\(kind) snaps at least once, so its targets are tested")
         }
-        XCTAssertGreaterThan(snapped, 20, "the moves snap often enough to test it")
     }
 }

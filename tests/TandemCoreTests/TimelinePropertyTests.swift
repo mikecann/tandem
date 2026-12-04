@@ -721,7 +721,7 @@ final class TimelineRun {
         guard text.contains("Recovery stopped") else { return false }
         // A transition whose clips no longer meet is dropped on replay, so
         // a later edit to it finds nothing (seed 10004).
-        return ["already has a clip between", "couldn't cut", "don't meet", "has no duration", "overlap", "Not found: transition"].contains { text.contains($0) }
+        return ["already has a clip between", "couldn't cut", "don't meet", "has no duration", "Not found: transition"].contains { text.contains($0) }
     }
 
     /// The seed the coordinator's next batch will get, without using it.

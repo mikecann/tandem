@@ -22,9 +22,6 @@ public struct EditContext: Sendable {
     /// The clip each clip cut off another came from, by the new clip's
     /// ID, so a transition's sound that a cut split can be put back whole.
     var cutFrom: [String: String] = [:]
-    /// Whether `updateMarker` keeps a patched marker at or after 0. Off
-    /// when replaying a journal entry an older Tandem wrote, which didn't.
-    public var clampsMarkers = true
     /// The coordinator validates its private working copy at batch end,
     /// allowing an insert and its redaction to commit as one safe edit.
     var defersPrivacyCoverage = false
