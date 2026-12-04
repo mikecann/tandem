@@ -1986,7 +1986,7 @@ public enum Editing {
         let marker = project.markers.first { $0.id == markerID }
         for (key, current) in [("time", marker?.time), ("duration", marker?.duration)] {
             switch fields[key] {
-            case .number(let value)? where value < 0: fields[key] = .number(0)
+            case .number(let value)? where value < 0 && value.isFinite: fields[key] = .number(0)
             case nil where current.map({ $0 < .zero }) == true: fields[key] = .number(0)
             default: break
             }

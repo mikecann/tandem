@@ -797,5 +797,8 @@ final class MarkerReplayTests: XCTestCase {
         let pushed = try XCTUnwrap(rippled.project.markers.first { $0.id == "mk_s2" })
         XCTAssertEqual(pushed.time.seconds, 4 - 0.00002, accuracy: 0.000001)
         XCTAssertEqual(pushed.name, "Intro")
+
+        // Only a number below 0 goes to 0; one that isn't a number is still refused.
+        XCTAssertThrowsError(try rippled.run("Move", .updateMarker(markerID: "mk_s2", patch: .object(["time": .number(-.infinity)]))))
     }
 }
