@@ -301,11 +301,13 @@ final class DragPlannerTests: XCTestCase {
         var random = SplitMix64(seed: 148)
         for kind in kinds {
             var snapped = 0
-            for playhead in [t(24), t(31)] {
+            // Mostly short moves, as edges only go so far (a transition's
+            // a little way from its cut), with playheads in their reach.
+            for playhead in [t(11), t(21), t(24), t(26), t(31)] {
                 let drag = context(f, playhead: playhead)
                 var session = DragSession(kind: kind, context: drag)
                 for step in 0..<40 {
-                    let pointer = DragPointer(deltaX: CGFloat(Int.random(in: -250...250, using: &random)),
+                    let pointer = DragPointer(deltaX: CGFloat(Int.random(in: Int.random(in: 0..<4, using: &random) == 0 ? -250...250 : -40...40, using: &random)),
                                               y: lanes[Int.random(in: 0..<lanes.count, using: &random)],
                                               // Sometimes from the very first move, so
                                               // the targets are worked out later.
