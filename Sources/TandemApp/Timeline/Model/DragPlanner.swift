@@ -177,16 +177,15 @@ struct DragPlan: Equatable {
 /// view previews the batch on a copy of the project while the mouse moves
 /// and commits it once on mouse up.
 enum DragPlanner {
-    static func plan(_ kind: DragKind, pointer: DragPointer, context: DragContext) -> DragPlan {
+    /// `snapTargets` are `targets(for:context:)`, when the caller kept
+    /// them from an earlier pointer move of the same drag.
+    static func plan(_ kind: DragKind, pointer: DragPointer, context: DragContext, snapTargets: SnapTargets? = nil) -> DragPlan {
         let project = context.project
         let rate = project.settings.frameRate
         let raw = Time(seconds: Double(pointer.deltaX) / context.scale.pixelsPerSecond).roundedToFrame(rate)
         let snapping = context.snapping != pointer.invertSnap
         let tolerance = context.scale.duration(forPixels: Theme.Metrics.snapDistance)
-        let targets = snapping ? SnapTargets.collect(
-            in: project, excluding: kind.movingClipIDs(in: project),
-            playhead: context.playhead, inPoint: context.inPoint, outPoint: context.outPoint
-        ) : SnapTargets([])
+        let targets = snapping ? snapTargets ?? Self.targets(for: kind, context: context) : SnapTargets([])
 
         switch kind {
         case .move(let ids, let anchorID):
@@ -302,6 +301,17 @@ enum DragPlanner {
             if clamped != delta { snapped = nil }
             return DragPlan(batch: TimelineEdits.slide(clipID: id, delta: clamped), snappedTo: snapped, delta: clamped)
         }
+    }
+
+    /// What a drag snaps to while snapping is on. The same on every
+    /// pointer move of one drag, so `DragSession` works it out once:
+    /// every clip edge on a long timeline, sorted.
+    static func targets(for kind: DragKind, context: DragContext) -> SnapTargets {
+        let project = context.project
+        return SnapTargets.collect(
+            in: project, excluding: kind.movingClipIDs(in: project),
+            playhead: context.playhead, inPoint: context.inPoint, outPoint: context.outPoint
+        )
     }
 
     /// The kind of track a move dragged to `pointerY` makes, if it's past
