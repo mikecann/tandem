@@ -16,6 +16,8 @@ struct DragSession {
     private(set) var distance: CGFloat = 0
     /// The privacy checks' file lookups, shared by every preview.
     private let files = RedactionSafety.FileLookups()
+    /// What the drag snaps to, from its first snapping pointer move on.
+    private var snapTargets: SnapTargets?
 
     init(kind: DragKind, context: DragContext) {
         self.kind = kind
@@ -25,7 +27,8 @@ struct DragSession {
 
     mutating func update(_ pointer: DragPointer, travelled: CGFloat) {
         distance = max(distance, travelled)
-        let candidate = DragPlanner.plan(kind, pointer: pointer, context: context)
+        if snapTargets == nil, context.snapping != pointer.invertSnap { snapTargets = DragPlanner.targets(for: kind, context: context) }
+        let candidate = DragPlanner.plan(kind, pointer: pointer, context: context, snapTargets: snapTargets)
         guard let batch = candidate.batch else {
             plan = candidate
             preview = nil

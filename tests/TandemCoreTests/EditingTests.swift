@@ -713,3 +713,18 @@ final class TrackNameTests: XCTestCase {
         }
     }
 }
+
+final class MarkerPatchTests: XCTestCase {
+    /// Found by the timeline property tests: `addMarker` refuses a time
+    /// before 0, but a patch put a marker there (an agent's -0.00002 from
+    /// rounding) or gave it a negative length. It goes to the start.
+    func testAPatchCantPutAMarkerBeforeTheStart() throws {
+        let (_, c) = try Fixture.edited()
+        try c.run("Move marker", .updateMarker(markerID: "mk_s2", patch: .object(["time": .number(-0.00002)])))
+        XCTAssertEqual(c.project.markers.first { $0.id == "mk_s2" }?.time, .zero)
+        try c.run("Move marker", .updateMarker(markerID: "mk_s2", patch: .object(["time": .number(-5), "duration": .number(-1)])))
+        let marker = try XCTUnwrap(c.project.markers.first { $0.id == "mk_s2" })
+        XCTAssertEqual(marker.time, .zero)
+        XCTAssertEqual(marker.duration, .zero)
+    }
+}

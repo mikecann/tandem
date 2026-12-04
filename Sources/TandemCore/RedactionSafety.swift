@@ -48,13 +48,27 @@ public struct SourceRedaction: Codable, Equatable, Sendable {
     }
 }
 
+/// Lets a buffer whose slots are each written by one task cross into
+/// `concurrentPerform`.
+private struct UncheckedSendable<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
+}
+
 public enum RedactionSafety {
     /// Device and inode identify hard links as well as resolved symlinks.
+    /// `lstat` itself rather than `FileManager.attributesOfItem`, which
+    /// reads extended attributes too and took ten times as long; a commit
+    /// asks this of every media file. The same call on the same file
+    /// system path, and the numbers written the same way (a signed device,
+    /// as `attributesOfItem` gives it), since projects keep them.
     public static func fileIdentity(at url: URL) -> String? {
-        guard let values = try? FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path),
-              let device = values[.systemNumber] as? NSNumber,
-              let inode = values[.systemFileNumber] as? NSNumber else { return nil }
-        return "\(device.stringValue):\(inode.stringValue)"
+        var info = stat()
+        let found = url.resolvingSymlinksInPath().withUnsafeFileSystemRepresentation { path in
+            path.map { lstat($0, &info) == 0 } ?? false
+        }
+        guard found else { return nil }
+        return "\(info.st_dev):\(info.st_ino)"
     }
 
     static func matches(_ scope: SourceRedaction, _ item: MediaItem, in p: Project) -> Bool {
@@ -98,7 +112,8 @@ public enum RedactionSafety {
     /// media file to find aliases of a protected one, and compares every
     /// file's path with the policy's; a drag's preview makes a pass or two
     /// on each pointer move. Within a batch or a drag the files don't
-    /// change, so each policy's answers are reused while the project's media
+    /// change (nor does the current directory relative paths fall back
+    /// on), so each policy's answers are reused while the project's media
     /// list is the same. `Editing.apply(_ batch:)` starts each batch with new
     /// ones, so a committed edit always looks at the disk again.
     ///
@@ -129,9 +144,13 @@ public enum RedactionSafety {
             let value: Value
 
             func answers(_ key: Key, _ media: [MediaItem]) -> Bool {
-                // Equal arrays sharing storage compare at once.
-                self.key == key && self.media == media
-                    && zip(self.media, media).allSatisfy { $0.path.utf8.elementsEqual($1.path.utf8) }
+                guard self.key == key else { return false }
+                // The same storage is the same list, byte for byte: a drag's
+                // previews and a batch's commands mostly ask after the media
+                // list they were given, and comparing every path again on
+                // each question was a good part of a preview's time.
+                if FileLookups.sameStorage(self.media, media) { return true }
+                return self.media == media && zip(self.media, media).allSatisfy { $0.path.utf8.elementsEqual($1.path.utf8) }
             }
         }
 
@@ -146,16 +165,25 @@ public enum RedactionSafety {
 
         public init() {}
 
+        /// The current directory, asked once: a drag's previews have no
+        /// project folder, and asking the system on every lookup was a
+        /// good part of their time.
+        private var currentDirectory: URL?
+
         /// Where relative paths resolve: the project's folder, or failing
         /// that the current directory, as `resolved` uses.
-        private static func folder(_ sourceFolder: URL?) -> URL {
-            sourceFolder ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        private func folder(_ sourceFolder: URL?) -> URL {
+            if let sourceFolder { return sourceFolder }
+            if let known = lock.withLock({ currentDirectory }) { return known }
+            let found = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+            lock.withLock { currentDirectory = found }
+            return found
         }
 
         func resolved(_ path: String, in sourceFolder: URL?) -> URL {
             let expanded = (path as NSString).expandingTildeInPath
             let relative = !expanded.hasPrefix("/")
-            let base = relative ? Self.folder(sourceFolder) : nil
+            let base = relative ? folder(sourceFolder) : nil
             let key = Array((base?.path ?? "").utf8) + [0] + Array(path.utf8)
             if let known = lock.withLock({ urls[key] }) { return known }
             let url = base.map { $0.appendingPathComponent(expanded) } ?? URL(fileURLWithPath: expanded)
@@ -172,6 +200,42 @@ public enum RedactionSafety {
             return found
         }
 
+        /// Each of `media`'s files resolved, and its identity, by index:
+        /// what `rememberIdentities` asks of every file for every policy.
+        /// Kept for the media list it was asked of, so a pass over many
+        /// policies resolves each file once rather than looking up the
+        /// answers again for each.
+        func files(of media: [MediaItem], in sourceFolder: URL?) -> [(url: URL, identity: String?)] {
+            let base = folder(sourceFolder)
+            if let known = lock.withLock({ mediaFiles }), known.folder == base, Self.sameStorage(known.media, media) { return known.files }
+            // Each file is a few system calls, and a commit asks after every
+            // one, so a long list is looked up on all cores. The lookups
+            // are thread safe and don't depend on each other.
+            var found = [(url: URL, identity: String?)?](repeating: nil, count: media.count)
+            found.withUnsafeMutableBufferPointer { slots in
+                let slots = UncheckedSendable(slots)
+                let lookUp = { (index: Int) in
+                    let url = self.resolved(media[index].path, in: sourceFolder)
+                    slots.value[index] = (url, self.identity(url))
+                }
+                if media.count < 64 {
+                    for index in media.indices { lookUp(index) }
+                } else {
+                    DispatchQueue.concurrentPerform(iterations: media.count, execute: lookUp)
+                }
+            }
+            let files = found.map { $0! }
+            lock.withLock { mediaFiles = (base, media, files) }
+            return files
+        }
+        private var mediaFiles: (folder: URL, media: [MediaItem], files: [(url: URL, identity: String?)])?
+
+        /// The same list, not just an equal one. Holding on to the list
+        /// keeps its storage from being reused for another.
+        fileprivate static func sameStorage(_ a: [MediaItem], _ b: [MediaItem]) -> Bool {
+            a.withUnsafeBufferPointer { a in b.withUnsafeBufferPointer { b in a.baseAddress == b.baseAddress && a.count == b.count } }
+        }
+
         /// Which of `p.media` the policy covers (`matches`), by index.
         func matching(_ scope: SourceRedaction, in p: Project) -> [Bool] {
             let key = Key(scope, folder: nil)
@@ -185,7 +249,7 @@ public enum RedactionSafety {
         /// The policy's identities once `rememberIdentities` has looked
         /// through `p.media`.
         func identities(_ scope: SourceRedaction, in p: Project, sourceFolder: URL?, work: () -> [RedactionSourceIdentity]?) -> [RedactionSourceIdentity]? {
-            let key = Key(scope, folder: Self.folder(sourceFolder))
+            let key = Key(scope, folder: folder(sourceFolder))
             if let known = lock.withLock({ remembered.first { $0.answers(key, p.media) } }) { return known.value }
             let found = work()
             lock.withLock { Self.keep(Answer(key: key, media: p.media, value: found), in: &remembered) }
@@ -345,9 +409,9 @@ public enum RedactionSafety {
             let files = Set(paths.map { lookups.resolved($0, in: sourceFolder) })
             let fileIDs = Set(identities.compactMap(\.fileIdentity) + files.compactMap { lookups.identity($0) })
             let matching = lookups.matching(policy, in: p)
+            let media = lookups.files(of: p.media, in: sourceFolder)
             for (index, item) in p.media.enumerated() {
-                let url = lookups.resolved(item.path, in: sourceFolder)
-                let fileID = lookups.identity(url)
+                let (url, fileID) = media[index]
                 guard matching[index] || files.contains(url) || fileID.map(fileIDs.contains) == true else { continue }
                 let identity = RedactionSourceIdentity(mediaID: item.id, path: item.path, fingerprint: item.fingerprint, fileIdentity: fileID)
                 let sameReference: (RedactionSourceIdentity) -> Bool = { $0.mediaID == item.id && $0.path == item.path && $0.fingerprint == item.fingerprint }
@@ -460,12 +524,59 @@ public enum RedactionSafety {
         p.sourceRedactions = policies.filter { !$0.sources.isEmpty } + replacements
     }
 
-    private static func picturePartners(of copy: Clip, in project: Project) -> [Clip] {
-        guard let group = copy.linkGroup else { return [] }
-        return project.videoTracks.flatMap { track in track.clips.filter {
-            !$0.isRedaction && Editing.redactionRegion(of: $0, on: track, inferLegacy: project.schemaVersion < 3) == nil
-                && $0.mediaID == copy.mediaID && $0.linkGroup == group
-        } }
+    /// The pictures each privacy copy could be hiding: the ordinary video
+    /// clips of each link group, in track then timeline order. Every pass
+    /// over the copies asks this of each one, and looking through every
+    /// video clip each time made a drag's preview on a 3,000 clip timeline
+    /// spend most of its time here. Edits to the copies themselves don't
+    /// change it, so a pass builds it once for the project it reads.
+    struct PicturePartners {
+        /// The tracks as they were, and where each group's pictures are on
+        /// them, so building this doesn't copy every clip.
+        private let tracks: [Track]
+        private var byGroup: [String: [(track: Int, clip: Int)]] = [:]
+
+        /// The groups of the clips on tracks that can hold copies, which
+        /// are the ones asked after. Asking after a copy in any other group
+        /// looks through the tracks, as this always did.
+        private var groups = Set<String>()
+
+        private let legacy: Bool
+
+        init(_ project: Project) {
+            tracks = project.videoTracks
+            legacy = project.schemaVersion < 3
+            for track in tracks where Self.mayHoldCopies(track, legacy: legacy) {
+                for clip in track.clips { if let group = clip.linkGroup { groups.insert(group) } }
+            }
+            guard !groups.isEmpty else { return }
+            for (ti, track) in tracks.enumerated() {
+                for ci in track.clips.indices {
+                    guard let group = track.clips[ci].linkGroup, groups.contains(group), !track.clips[ci].isRedaction,
+                          Editing.redactionRegion(of: track.clips[ci], on: track, inferLegacy: legacy) == nil else { continue }
+                    byGroup[group, default: []].append((ti, ci))
+                }
+            }
+        }
+
+        /// Copies only live on privacy tracks (any track holding one is
+        /// one), or on a legacy project's tracks named like them.
+        private static func mayHoldCopies(_ track: Track, legacy: Bool) -> Bool {
+            track.isPrivacy || (legacy && track.name.lowercased().hasPrefix(Editing.privacyTrackPrefix))
+        }
+
+        func of(_ copy: Clip) -> [Clip] {
+            guard let group = copy.linkGroup else { return [] }
+            guard groups.contains(group) else { return Self.scan(tracks, for: copy, legacy: legacy) }
+            return (byGroup[group] ?? []).map { tracks[$0.track].clips[$0.clip] }.filter { $0.mediaID == copy.mediaID }
+        }
+
+        private static func scan(_ tracks: [Track], for copy: Clip, legacy: Bool) -> [Clip] {
+            tracks.flatMap { track in track.clips.filter {
+                !$0.isRedaction && Editing.redactionRegion(of: $0, on: track, inferLegacy: legacy) == nil
+                    && $0.mediaID == copy.mediaID && $0.linkGroup == copy.linkGroup
+            } }
+        }
     }
 
     private static func sourceMappingChanged(from prior: Clip, to picture: Clip) -> Bool {
@@ -487,6 +598,11 @@ public enum RedactionSafety {
     /// Old projects are captured before their first edit, including copies
     /// made before `video.redaction` existed. Journal replay uses this too.
     static func rememberSources(_ project: inout Project, restoringFrom previous: Project? = nil) {
+        // Built on the first copy, so a project without redactions pays
+        // nothing. Remembering sources only changes the copies, never which
+        // pictures they have, so one index serves the whole pass.
+        var partners: PicturePartners?
+        var priorPartners: PicturePartners?
         for ti in project.videoTracks.indices where project.videoTracks[ti].isPrivacy || (project.schemaVersion < 3 && project.videoTracks[ti].name.lowercased().hasPrefix(Editing.privacyTrackPrefix)) {
             for ci in project.videoTracks[ti].clips.indices {
                 let copy = project.videoTracks[ti].clips[ci]
@@ -502,7 +618,8 @@ public enum RedactionSafety {
                 let item = project.media(mediaID)
                 let origin = copy.video?.redactionOriginID ?? copy.id
                 let ownSources = sources(of: copy, frame: frame, media: item, rate: project.settings.frameRate)
-                let pictures = picturePartners(of: copy, in: project)
+                if partners == nil { partners = PicturePartners(project) }
+                let pictures = partners!.of(copy)
                 let visibility = copy.video?.redactionVisibility ?? (!copy.enabled && pictures.first?.enabled != false ? .disabled : .followingPicture)
                 if copy.video?.redactionSources == nil {
                     // The original copy is evidence of its whole selection,
@@ -523,7 +640,8 @@ public enum RedactionSafety {
                 var ranges = copy.video?.redactionSources ?? ownSources
                 var history: [TimeRange] = []
                 if let previous, let oldCopy = previous.clip(copy.id), pictures.count == 1, let picture = pictures.first {
-                    let priorPictures = picturePartners(of: oldCopy, in: previous)
+                    if priorPartners == nil { priorPartners = PicturePartners(previous) }
+                    let priorPictures = priorPartners!.of(oldCopy)
                     if priorPictures.count == 1, let prior = priorPictures.first, prior.id == picture.id,
                        sourceMappingChanged(from: prior, to: picture) {
                         history = (project.sourceRedactions ?? []).filter { $0.originID == origin && $0.region == region && item.map($0.matches) == true }.flatMap(\.sources)
@@ -583,14 +701,24 @@ public enum RedactionSafety {
         }
         // Privacy guards compare each copy with its prior video-track self.
         // A copy that crossed track kinds would escape that comparison.
-        let priorVideo = Set(before.videoTracks.flatMap(\.clips).map(\.id))
-        let priorAudio = Set(before.audioTracks.flatMap(\.clips).map(\.id))
-        for clip in project.audioTracks.flatMap(\.clips) where clip.isRedaction && !priorAudio.contains(clip.id) {
-            throw EditError.invalid("Privacy copy \(clip.id) can't move to an audio track; it stays on its privacy track.")
+        // Only copies are judged here, and there are few, so this looks
+        // them up in `before` rather than collecting every clip's ID.
+        let audioCopies = redactionIDs(in: project.audioTracks)
+        let videoCopies = redactionIDs(in: project.videoTracks)
+        let priorAudio = ids(audioCopies + videoCopies, in: before.audioTracks)
+        for id in audioCopies where !priorAudio.contains(id) {
+            throw EditError.invalid("Privacy copy \(id) can't move to an audio track; it stays on its privacy track.")
         }
-        for clip in project.videoTracks.flatMap(\.clips) where clip.isRedaction && priorAudio.contains(clip.id) && !priorVideo.contains(clip.id) {
-            throw EditError.invalid("Privacy copy \(clip.id) can't return from an audio track. Remove it and redact the picture again.")
+        let returning = videoCopies.filter(priorAudio.contains)
+        if !returning.isEmpty {
+            let priorVideo = ids(returning, in: before.videoTracks)
+            for id in returning where !priorVideo.contains(id) {
+                throw EditError.invalid("Privacy copy \(id) can't return from an audio track. Remove it and redact the picture again.")
+            }
         }
+        // This loop only changes copies, so the pictures they have stay put.
+        var priorIndex: PicturePartners?
+        var index: PicturePartners?
         for ti in project.videoTracks.indices {
             for ci in project.videoTracks[ti].clips.indices {
                 rememberEffect(&project.videoTracks[ti].clips[ci])
@@ -599,9 +727,11 @@ public enum RedactionSafety {
                 }
                 let copy = project.videoTracks[ti].clips[ci]
                 if copy.isRedaction, let prior = before.clip(ancestor(copy.id)), prior.isRedaction {
-                    let priorPartners = picturePartners(of: prior, in: before)
+                    if priorIndex == nil { priorIndex = PicturePartners(before) }
+                    if index == nil { index = PicturePartners(project) }
+                    let priorPartners = priorIndex!.of(prior)
                     let existing = Set(priorPartners.map(\.id))
-                    let partners = picturePartners(of: copy, in: project)
+                    let partners = index!.of(copy)
                     // The copy's range participates in the ownership proof.
                     // Keep that evidence fixed until ambiguity is resolved,
                     // including commands that narrow the group at once.
@@ -660,12 +790,15 @@ public enum RedactionSafety {
             if validateCoverage { try requireCoverage(project, protecting: protections(in: project), files: files) }
             return
         }
+        // Realigning copies doesn't change which pictures they have either.
+        var aligning: PicturePartners?
         for ti in project.videoTracks.indices where project.videoTracks[ti].isPrivacy && !project.videoTracks[ti].hidden {
             for ci in project.videoTracks[ti].clips.indices {
                 var copy = project.videoTracks[ti].clips[ci]
                 guard copy.video?.redactionVisibility != .disabled,
                       let region = Editing.redactionRegion(of: copy, on: project.videoTracks[ti]) else { continue }
-                let pictures = picturePartners(of: copy, in: project)
+                if aligning == nil { aligning = PicturePartners(project) }
+                let pictures = aligning!.of(copy)
                 guard pictures.count == 1, let picture = pictures.first else { continue }
                 var placed = Editing.aligned(copy, over: picture, region: region, format: nil)
                 placed.enabled = picture.enabled
@@ -724,6 +857,26 @@ public enum RedactionSafety {
         }
         rememberPolicies(&project, keepingCalibrationFrom: old, sourceFolder: sourceFolder, files: files)
         if validateCoverage { try requireCoverage(project, protecting: protections(in: project), files: files) }
+    }
+
+    /// The IDs of the privacy copies on `tracks`, in order.
+    private static func redactionIDs(in tracks: [Track]) -> [String] {
+        var result: [String] = []
+        for track in tracks {
+            for index in track.clips.indices where track.clips[index].isRedaction { result.append(track.clips[index].id) }
+        }
+        return result
+    }
+
+    /// Which of `wanted` are clips on `tracks`.
+    private static func ids(_ wanted: [String], in tracks: [Track]) -> Set<String> {
+        guard !wanted.isEmpty else { return [] }
+        let wanted = Set(wanted)
+        var found = Set<String>()
+        for track in tracks {
+            for index in track.clips.indices where wanted.contains(track.clips[index].id) { found.insert(track.clips[index].id) }
+        }
+        return found
     }
 
     static func explicitlyEditsCopy(_ command: EditCommand, id: String) -> Bool {
@@ -802,7 +955,14 @@ public enum RedactionSafety {
             TimeRange(start: clip.start + (range.start - clip.sourceStart).scaled(by: 1 / speed), end: clip.start + (range.end - clip.sourceStart).scaled(by: 1 / speed)).intersection(clip.range)
         }
         var result = sources.compactMap(timeline)
-        if frozenSources(clip.sourceStart, media: media, frame: frame).contains(where: { sample in sources.contains { $0.contains(sample) } }),
+        // The frame a piece starts on, taken from the file's frame grid. A
+        // variable rate file (Mike's screen recordings) has no grid to take
+        // it from, as `sources(of:)` says, and the compositor hides a
+        // protected region on every frame of one, so it isn't asked here.
+        // It was, and redacting a screen recording whose frames sit off the
+        // timeline's (the camera's sync offset half a frame in) was refused.
+        if media?.variableFrameRate != true,
+           frozenSources(clip.sourceStart, media: media, frame: frame).contains(where: { sample in sources.contains { $0.contains(sample) } }),
            let head = clip.range.intersection(TimeRange(start: clip.start, duration: frame)) { result.append(head) }
         let rate = FrameRate(Time.flicksPerSecond, max(1, frame.flicks))
         for hold in clip.renderedHolds(rate: rate, within: clip.range) where sources.contains(where: { $0.contains(displayedSource(hold.frame, media: media, frame: frame)) || $0.contains(heldSource(hold.frame, media: media, frame: frame)) }) {
@@ -815,6 +975,39 @@ public enum RedactionSafety {
         return TimeRange.union(result)
     }
 
+    /// Whether `intervals` could find any of `sources` in `clip`: false
+    /// only when every source range is well clear of all the file's time
+    /// the clip can show. That's its own stretch of the file and the
+    /// frames either side, plus the file's first or last frame where the
+    /// clip runs past an end of it (as `intervals` pins those). Clips that
+    /// freeze, hold frames or show a still always get the full answer.
+    /// Every picture of a protected file is checked against every policy
+    /// on every edit, and nearly all of them are nowhere near it.
+    static func mayShow(_ clip: Clip, any sources: [TimeRange], media: MediaItem?, frame: Time, ends: (first: Time, last: Time)? = nil) -> Bool {
+        // Past the editor's top speed (a clip written in with `insertClip`
+        // or `updateClip` can be), one sample of timeline rounding is
+        // seconds of file, so those get the full answer too.
+        guard media?.kind != .image, !clip.freezeFrame, clip.holds.isEmpty, clip.speed > 0.0001, clip.speed <= Editing.maximumSpeed else { return true }
+        let (first, last) = ends ?? fileEnds(media, frame: frame)
+        var low = min(clip.sourceStart, clip.sourceEnd)
+        var high = max(clip.sourceStart, clip.sourceEnd)
+        // Before the file starts, the head shows its first frame.
+        if clip.sourceStart < first {
+            low = min(low, first)
+            high = max(high, first)
+        }
+        // Past its end, the head and tail show its last frame.
+        if clip.sourceStart > last || clip.sourceEnd > last { low = min(low, last) }
+        // Far more than any frame's rounding, a file's or the project's.
+        let margin = max(Time(seconds: 1), Time(flicks: 2 * max(frame.flicks, media?.frameRate?.frameDuration.flicks ?? 0)))
+        return sources.contains { $0.start < high + margin && low - margin < $0.end }
+    }
+
+    /// The first and last frames a file shows, as `intervals` finds them.
+    static func fileEnds(_ media: MediaItem?, frame: Time) -> (first: Time, last: Time) {
+        (displayedSource(Time(seconds: -1e9), media: media, frame: frame), displayedSource(Time(seconds: 1e9), media: media, frame: frame))
+    }
+
     static func requireCoverage(_ p: Project, protecting scopes: [SourceRedaction], files: FileLookups = FileLookups()) throws {
         // A coordinator/journal batch may repair an invalid alias in steps.
         // Validate the complete result at the same gate as pixel coverage.
@@ -822,12 +1015,20 @@ public enum RedactionSafety {
         // Every picture and mask asks after its file: look each up once.
         let media = Dictionary(p.media.indices.map { (p.media[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
         let matching = scopes.map { files.matching($0, in: p) }
+        // Files no policy covers need nothing below.
+        let protected = p.media.indices.map { index in matching.contains { $0[index] } }
+        let privacy = p.videoTracks.map(\.isPrivacy)
+        let frame = p.settings.frameRate.frameDuration
         for (ti, track) in p.videoTracks.enumerated() where !track.hidden {
             for picture in track.clips where picture.enabled && picture.video?.redaction == nil {
-                guard let index = picture.mediaID.flatMap({ media[$0] }) else { continue }
+                guard let index = picture.mediaID.flatMap({ media[$0] }), protected[index] else { continue }
                 let item = p.media[index]
-                for (scope, covers) in zip(scopes, matching) where covers[index] {
-                    let needed = intervals(picture, sources: scope.sources, media: item, frame: p.settings.frameRate.frameDuration)
+                let ends = fileEnds(item, frame: frame)
+                for s in scopes.indices where matching[s][index] {
+                    let scope = scopes[s]
+                    let covers = matching[s]
+                    guard mayShow(picture, any: scope.sources, media: item, frame: frame, ends: ends) else { continue }
+                    let needed = intervals(picture, sources: scope.sources, media: item, frame: frame)
                     guard !needed.isEmpty else { continue }
                     let formats: [String?] = [nil] + Set(p.settings.alternateFormats.map(\.id) + Array(picture.video?.formatOverrides.keys ?? [:].keys)).sorted().map { Optional($0) }
                     for format in formats {
@@ -835,7 +1036,7 @@ public enum RedactionSafety {
                         let widest = Editing.widestCrop(of: picture, override: format.flatMap { picture.video?.formatOverrides[$0] })
                         guard let visible = Editing.redactedCrop(widest, scope.region) else { continue }
                         var covered: [TimeRange] = []
-                        for masks in p.videoTracks.dropFirst(ti + 1) where masks.isPrivacy && !masks.hidden {
+                        for (mi, masks) in p.videoTracks.enumerated().dropFirst(ti + 1) where privacy[mi] && !masks.hidden {
                             for mask in masks.clips where mask.enabled && mask.mediaID.flatMap({ media[$0] }).map({ covers[$0] }) == true && mask.video?.redaction != nil && effect(on: mask) != nil {
                                 guard let mv = mask.resolvedVideo(at: .zero, format: format), mv.opacity == 1, mask.keyframes["video.opacity"] == nil,
                                       !mask.keyframes.keys.contains(where: { $0.hasPrefix("video.crop.") }), mv.cutout?.enabled != true,

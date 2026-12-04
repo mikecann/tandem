@@ -1958,7 +1958,15 @@ public enum Editing {
     static func updateMarker(_ p: inout Project, _ markerID: String, _ patch: JSONValue) throws {
         guard let index = p.markers.firstIndex(where: { $0.id == markerID }) else { throw EditError.notFound("marker \(markerID)") }
         try requireObject(patch, forbidden: ["id"], what: "marker")
-        p.markers[index] = try JSONValue.applyMergePatch(patch, to: p.markers[index])
+        var marker: Marker = try JSONValue.applyMergePatch(patch, to: p.markers[index])
+        // A marker is on the timeline, as `addMarker` asks, but a patch
+        // could put one before the video starts (an agent's -0.00002 from
+        // rounding) or give it a negative length. It goes to the start
+        // rather than being refused, so a journal from an older Tandem
+        // that took such a patch still replays.
+        marker.time = max(marker.time, .zero)
+        marker.duration = max(marker.duration, .zero)
+        p.markers[index] = marker
         p.markers.sort { $0.time < $1.time }
     }
 

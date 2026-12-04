@@ -656,4 +656,52 @@ final class RedactTests: XCTestCase {
         XCTAssertThrowsError(try c.run("Size", .redact(range: range, rect: email, mediaID: "med_screen", size: 0)))
         XCTAssertNil(c.project.track(named: "Privacy (Screen)"), "nothing changed")
     }
+
+    /// Found by the timeline property tests: a screen recording is variable
+    /// rate, and the camera's sync offset (from matching their sound) is
+    /// rarely a whole frame, so the screen's nominal frames sit partway
+    /// through the timeline's. The privacy check took the frame the piece
+    /// after a redaction starts on from that nominal grid, found it
+    /// protected and refused redact's own edit. The compositor hides the
+    /// region on every frame of a variable rate file, so the check no
+    /// longer asks, and the cut stays where it was asked: on the timeline's
+    /// frames, where the camera is cut too.
+    func testHidesPartOfAVariableRateScreenWhoseFramesSitOffTheTimelines() throws {
+        for offset in [0.52, 0.517] {
+            for cutFirst in [false, true] {
+                var fixture = Fixture()
+                XCTAssertTrue(fixture.screen.variableFrameRate)
+                fixture.project.media[0].takeOffset = t(offset)
+                let c = ProjectCoordinator(project: fixture.project)
+                try c.run("Build", .placeMedia(mediaIDs: ["med_camera", "med_screen"], at: .zero, duration: t(60)))
+                if cutFirst { try c.run("Cut", .blade(at: t(15))) }
+                try c.run("Hide", .redact(range: TimeRange(start: t(10), end: t(15)), rect: email, mediaID: "med_screen"))
+                XCTAssertEqual(c.clips("Privacy (Screen)").map(\.range), [TimeRange(start: t(10), end: t(15))])
+                XCTAssertEqual(c.clips("Camera").map(\.start), [.zero, t(10), t(15)], "the camera is cut on the timeline's frames")
+                assertCovered(c)
+                assertValid(c.project)
+                // And the camera's own redaction there still works.
+                try c.run("Hide board", .redact(range: TimeRange(start: t(10), end: t(15)), rect: email, mediaID: "med_camera"))
+                XCTAssertEqual(c.clips("Privacy (Camera)").map(\.range), [TimeRange(start: t(10), end: t(15))])
+                assertCovered(c, "Privacy (Camera)")
+                assertValid(c.project)
+            }
+        }
+    }
+
+    /// From the cross-lab review: a variable rate screen at twice speed
+    /// from an odd sample, redacted to its end.
+    func testAVariableRateRedactionKeepsItsStart() throws {
+        var fixture = Fixture()
+        fixture.project.media[1].duration = t(100)
+        let c = ProjectCoordinator(project: fixture.project)
+        let screen = try XCTUnwrap(c.project.track(named: "Screen"))
+        let clip = Clip(content: .media(mediaID: "med_screen"), start: .zero, duration: t(20), sourceStart: Time(flicks: Time.flicksPerSample48k), speed: 2)
+        try c.run("Place", .insertClip(trackID: screen.id, clip: clip))
+        try c.run("Hide", .redact(range: TimeRange(start: t(10), end: t(20)), rect: email, mediaID: "med_screen"))
+        let copy = try XCTUnwrap(c.clips("Privacy (Screen)").first)
+        XCTAssertEqual(copy.range, TimeRange(start: t(10), end: t(20)))
+        assertCovered(c)
+        assertValid(c.project)
+    }
 }

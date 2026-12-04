@@ -143,6 +143,12 @@ extension Clip {
 
 extension Track {
     mutating func sortClips() {
+        // Nearly always in order already. Sorting anyway made a copy of
+        // every clip on the track (they're shared with the project the
+        // edit started from), on every video track for every edit. The
+        // sort keeps clips that start together in order, so skipping it
+        // when nothing is out of place changes nothing.
+        guard clips.indices.dropFirst().contains(where: { clips[$0].start < clips[$0 - 1].start }) else { return }
         clips.sort { $0.start < $1.start }
     }
 
@@ -156,14 +162,30 @@ extension Track {
     /// Its content stays where it was on the timeline. Real overlaps are
     /// left for the validator to reject.
     mutating func closeSlivers() {
+        // Every command runs this on every track, and almost never finds a
+        // sliver. Looking first, without changing anything, keeps the
+        // clips shared with the project the edit started from: a loop that
+        // might change them makes its own copy of every clip up front.
+        guard hasSliver else { return }
         var previousEnd: Time?
         for index in clips.indices {
-            let clip = clips[index]
-            if let end = previousEnd, clip.start < end, end - clip.start < Time.overlapTolerance, clip.end > end {
+            let start = clips[index].start
+            if let end = previousEnd, start < end, end - start < Time.overlapTolerance, clips[index].end > end {
                 clips[index].moveHead(to: end)
             }
             previousEnd = max(previousEnd ?? clips[index].end, clips[index].end)
         }
+    }
+
+    /// Whether `closeSlivers` has anything to do. Moving a head keeps its
+    /// clip's end, so the first sliver it finds is the first one here.
+    private var hasSliver: Bool {
+        var previousEnd: Time?
+        for clip in clips {
+            if let end = previousEnd, clip.start < end, end - clip.start < Time.overlapTolerance, clip.end > end { return true }
+            previousEnd = max(previousEnd ?? clip.end, clip.end)
+        }
+        return false
     }
 
     /// Splits the clip under `time`. Returns the new right-hand clip's ID.
@@ -335,7 +357,19 @@ extension Track {
 
     /// Drops transitions whose clips are gone or no longer meet.
     mutating func repairTransitions(context: inout EditContext) {
-        let byID = Dictionary(uniqueKeysWithValues: clips.map { ($0.id, $0) })
+        // Every edit repairs every track, and a cut over many ranges does
+        // it once a range, so this only looks up the clips transitions
+        // name rather than indexing every clip on the track each time.
+        guard !transitions.isEmpty else { return }
+        var named = Set<String>()
+        for t in transitions {
+            if let id = t.fromClipID { named.insert(id) }
+            if let id = t.toClipID { named.insert(id) }
+        }
+        var byID: [String: TimeRange] = [:]
+        for index in clips.indices where named.contains(clips[index].id) {
+            byID[clips[index].id] = clips[index].range
+        }
         transitions.removeAll { t in
             let from = t.fromClipID.flatMap { byID[$0] }
             let to = t.toClipID.flatMap { byID[$0] }
