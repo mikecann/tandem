@@ -69,7 +69,9 @@ struct PropertyFailure: Error, CustomStringConvertible {
     var group: String {
         // The whole message: a journal stop's real error comes after a
         // long "Recovery stopped at edit" preamble.
-        kind + ":" + message.split(whereSeparator: { $0 == " " || $0 == ":" }).filter { $0.allSatisfy { $0.isLetter } }.joined(separator: " ")
+        // "command 2 of 2" goes too: the same error, shrunk to one command.
+        kind + ":" + message.replacingOccurrences(of: #"command \d+ of \d+"#, with: "", options: .regularExpression)
+            .split(whereSeparator: { $0 == " " || $0 == ":" }).filter { $0.allSatisfy { $0.isLetter } }.joined(separator: " ")
     }
 }
 

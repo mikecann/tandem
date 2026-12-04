@@ -757,5 +757,12 @@ final class MarkerReplayTests: XCTestCase {
         journal.append(batch: EditBatch(label: "Move marker", commands: [.updateMarker(markerID: "mk_s2", patch: .object(["time": .number(-0.00002)]))]), revision: revision + 1, seed: 1)
         let then = try XCTUnwrap(try journal.recover(project: start, revision: revision))
         XCTAssertLessThan(try XCTUnwrap(then.project.markers.first { $0.id == "mk_s2" }?.time), .zero, "an older entry replays as that Tandem made it")
+
+        // The next patch to that marker, even just a rename, brings it back.
+        let reopened = ProjectCoordinator(project: then.project, revision: then.revision)
+        try reopened.run("Rename", .updateMarker(markerID: "mk_s2", patch: .object(["name": .string("Intro")])))
+        let renamed = try XCTUnwrap(reopened.project.markers.first { $0.id == "mk_s2" })
+        XCTAssertEqual(renamed.time, .zero)
+        XCTAssertEqual(renamed.name, "Intro")
     }
 }

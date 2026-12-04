@@ -1955,27 +1955,34 @@ public enum Editing {
         context.createdIDs.append(marker.id)
     }
 
-    /// `batch` with each `updateMarker` patch kept on the timeline: a time
-    /// or length below 0 (an agent's -0.00002 from rounding) becomes 0, as
-    /// `addMarker` would have it. The coordinator does this before it
-    /// applies and journals a batch, so the journal holds the patch as it
-    /// ran and every Tandem replays it the same way. `updateMarker` itself
-    /// takes a patch as it is, so older journals replay as they were made.
-    public static func keepingMarkersOnTheTimeline(_ batch: EditBatch) -> EditBatch {
-        func clamped(_ patch: JSONValue) -> JSONValue {
+    /// `batch` with each `updateMarker` patch keeping its marker on the
+    /// timeline, as `addMarker` would have it: a time or length the patch
+    /// would leave below 0 (an agent's -0.00002 from rounding, or a marker
+    /// an older Tandem left there) is patched to 0. The coordinator does
+    /// this before it applies and journals a batch, and a dry run does the
+    /// same, so the journal holds each patch as it ran and every Tandem
+    /// replays it the same way. `updateMarker` itself takes a patch as it
+    /// is, so older journals replay as they were made.
+    public static func keepingMarkersOnTheTimeline(_ batch: EditBatch, in project: Project) -> EditBatch {
+        guard batch.commands.contains(where: { if case .updateMarker = $0 { return true } else { return false } }) else { return batch }
+        func kept(_ markerID: String, _ patch: JSONValue) -> JSONValue {
             guard case .object(var fields) = patch else { return patch }
-            for key in ["time", "duration"] {
-                if case .number(let value)? = fields[key], value < 0 { fields[key] = .number(0) }
+            let marker = project.markers.first { $0.id == markerID }
+            for (key, current) in [("time", marker?.time), ("duration", marker?.duration)] {
+                switch fields[key] {
+                case .number(let value)? where value < 0: fields[key] = .number(0)
+                case nil where current.map({ $0 < .zero }) == true: fields[key] = .number(0)
+                default: break
+                }
             }
             return .object(fields)
         }
-        guard batch.commands.contains(where: { if case .updateMarker = $0 { return true } else { return false } }) else { return batch }
-        var kept = batch
-        kept.commands = batch.commands.map { command in
-            if case .updateMarker(let markerID, let patch) = command { return .updateMarker(markerID: markerID, patch: clamped(patch)) }
+        var result = batch
+        result.commands = batch.commands.map { command in
+            if case .updateMarker(let markerID, let patch) = command { return .updateMarker(markerID: markerID, patch: kept(markerID, patch)) }
             return command
         }
-        return kept
+        return result
     }
 
     static func updateMarker(_ p: inout Project, _ markerID: String, _ patch: JSONValue) throws {

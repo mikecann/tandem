@@ -815,8 +815,10 @@ public final class TandemService: @unchecked Sendable {
 
     /// Applies a batch to a copy of the project, the way the coordinator
     /// would, and reports the outcome without committing.
-    func dryRun(_ batch: EditBatch) throws -> ApplyResult {
+    func dryRun(_ submitted: EditBatch) throws -> ApplyResult {
         let (project, revision) = coordinator.snapshot()
+        // As the coordinator will apply it.
+        let batch = Editing.keepingMarkersOnTheTimeline(submitted, in: project)
         if batch.changesMedia, let expected = batch.expectedRevision, expected != revision {
             throw ServiceError.wrap(EditError.staleRevision(expected: expected, actual: revision))
         }

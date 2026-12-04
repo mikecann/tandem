@@ -318,6 +318,9 @@ final class DragPlannerTests: XCTestCase {
                     if fresh.snappedTo != nil { snapped += 1 }
                 }
             }
+            // A slip moves the picture inside the clip, not an edge, so it
+            // doesn't snap; every other kind must, so its targets are tested.
+            if case .slip = kind { continue }
             XCTAssertGreaterThan(snapped, 0, "\(kind) snaps at least once, so its targets are tested")
         }
     }

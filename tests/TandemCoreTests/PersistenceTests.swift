@@ -226,6 +226,8 @@ final class NTSCReopenTests: XCTestCase {
             }
             let edited = Result { try next.run("Edit after reopening", .addMarker(marker: Marker(time: t(5), name: "Still editable"))) }
             known { if case .failure(let error) = edited { XCTFail("the next edit was refused: \(error)") } }
+            // And refused for the known reason, not some other.
+            if case .failure(let error) = edited { XCTAssertTrue("\(error)".contains("don't meet"), "\(error)") }
             known { assertValid(next.project) }
         }
     }
