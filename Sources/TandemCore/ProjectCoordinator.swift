@@ -42,6 +42,9 @@ public final class ProjectCoordinator: @unchecked Sendable {
         var author: String
         var before: Project
         var after: Project
+        /// Each side's warnings, for `projectWarnings` after an undo or redo.
+        var beforeWarnings: Set<String>?
+        var afterWarnings: Set<String>?
     }
 
     private let queue = DispatchQueue(label: "com.mikerosoft.tandem.coordinator")
@@ -54,6 +57,12 @@ public final class ProjectCoordinator: @unchecked Sendable {
     /// add or refresh media, so a batch read before them can still go ahead.
     private var mediaScanRevisions: Set<Int> = []
     private var observers: [UUID: (ChangeEvent) -> Void] = [:]
+    /// The warnings `_project` validates with (`ProjectValidator.warningKeys`),
+    /// kept from the commit that made it so the next commit can tell which
+    /// of its warnings are new without validating the whole project again.
+    /// Undo and redo put back the ones kept with the step; nil after a
+    /// reload (or before the first commit) has the next commit work them out.
+    private var projectWarnings: Set<String>?
     private let journal: ProjectJournal?
     private let sourceFolder: FolderAnchor?
     private let maxUndo = 500
@@ -134,14 +143,18 @@ public final class ProjectCoordinator: @unchecked Sendable {
             var context = EditContext(sourceFolder: sourceFolder?.url)
             let issues = try Editing.apply(batch, to: &working, context: &context)
             let before = _project
+            let beforeWarnings = projectWarnings ?? ProjectValidator.warningKeys(ProjectValidator.validate(before))
+            // `issues` are the validation of `working`, now the project.
+            let afterWarnings = ProjectValidator.warningKeys(issues)
             _project = working
+            projectWarnings = afterWarnings
             _revision += 1
             if batch.isMediaScan {
                 mediaScanRevisions.insert(_revision)
                 // Only recent revisions matter; anything older is long stale.
                 if mediaScanRevisions.count > maxUndo { mediaScanRevisions = mediaScanRevisions.filter { $0 > _revision - maxUndo } }
             }
-            undoStack.append(UndoEntry(label: batch.label, author: batch.author, before: before, after: working))
+            undoStack.append(UndoEntry(label: batch.label, author: batch.author, before: before, after: working, beforeWarnings: beforeWarnings, afterWarnings: afterWarnings))
             if undoStack.count > maxUndo { undoStack.removeFirst(undoStack.count - maxUndo) }
             redoStack.removeAll()
             let result = CommitResult(
@@ -149,7 +162,7 @@ public final class ProjectCoordinator: @unchecked Sendable {
                 label: batch.label,
                 author: batch.author,
                 createdIDs: context.createdIDs,
-                warnings: context.warnings + ProjectValidator.newWarnings(issues, since: before)
+                warnings: context.warnings + ProjectValidator.newWarnings(issues, since: beforeWarnings)
             )
             if let key = batch.idempotencyKey { idempotencyResults[key] = result }
             journal?.append(batch: batch, revision: _revision, seed: context.seed)
@@ -169,6 +182,7 @@ public final class ProjectCoordinator: @unchecked Sendable {
                   let author = undoStack.last?.author, allowed(author), let entry = undoStack.popLast() else { return nil }
             let replaced = _project
             _project = entry.before
+            projectWarnings = entry.beforeWarnings
             _revision += 1
             redoStack.append(entry)
             journal?.appendSnapshot(project: _project, revision: _revision, reason: "undo \(entry.label)")
@@ -184,6 +198,7 @@ public final class ProjectCoordinator: @unchecked Sendable {
                   let author = redoStack.last?.author, allowed(author), let entry = redoStack.popLast() else { return nil }
             let replaced = _project
             _project = entry.after
+            projectWarnings = entry.afterWarnings
             _revision += 1
             undoStack.append(entry)
             journal?.appendSnapshot(project: _project, revision: _revision, reason: "redo \(entry.label)")
@@ -205,6 +220,7 @@ public final class ProjectCoordinator: @unchecked Sendable {
             guard revision.map({ $0 == _revision }) ?? true else { return nil }
             let replaced = _project
             _project = project
+            projectWarnings = nil
             _revision += 1
             undoStack.removeAll()
             redoStack.removeAll()
