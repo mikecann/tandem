@@ -439,7 +439,7 @@ final class TimelineRun {
     func perform(_ step: TimelineStep, _ index: Int) -> PropertyFailure? {
         switch step {
         case .edit, .batch:
-            guard let commands = commands(for: step) else { log.append("\(index + 1). (nothing to edit)"); return nil }
+            guard let commands = self.commands(for: step) else { log.append("\(index + 1). (nothing to edit)"); return nil }
             let batch = EditBatch(label: "Step \(index + 1)", author: "prop", commands: commands)
             let before = current
             let previewSeed = peekSeed()
