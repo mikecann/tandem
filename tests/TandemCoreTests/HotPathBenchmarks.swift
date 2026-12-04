@@ -149,8 +149,9 @@ func timeHotPath(_ name: String, runs: Int = 7, _ body: () throws -> Void) rethr
 }
 
 /// Regression guards for the edit paths that run on every commit and every
-/// drag preview, on a long project. The bounds are generous, for a shared
-/// CI runner; the printed medians are the numbers to compare.
+/// drag preview, on a long project. The bounds are generous; the printed
+/// medians are the numbers to compare. They skip on CI like other timing
+/// tests (`skipTimingSensitiveTestOnCI`).
 final class HotPathBenchmarks: XCTestCase {
     nonisolated(unsafe) static var cached: Project?
     func long() throws -> Project {
@@ -161,6 +162,7 @@ final class HotPathBenchmarks: XCTestCase {
     }
 
     func testValidatingALongProject() throws {
+        try skipTimingSensitiveTestOnCI()
         let p = try long()
         XCTAssertGreaterThan(LongProject.clipCount(p), 3_000)
         let median = try timeHotPath("validate (\(LongProject.clipCount(p)) clips)", runs: 21) { _ = ProjectValidator.validate(p) }
@@ -171,6 +173,7 @@ final class HotPathBenchmarks: XCTestCase {
     /// coordinator, which validates, checks privacy and works out which
     /// warnings are new.
     func testCommittingOneEditOnALongProject() throws {
+        try skipTimingSensitiveTestOnCI()
         let p = try long()
         let folder = try LongProject.folder(for: p)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -195,6 +198,7 @@ final class HotPathBenchmarks: XCTestCase {
     /// batch on a copy of the project with the drag's file lookups, and
     /// without a source folder, as `EditPreview` does.
     func testPreviewingADragOnALongProject() throws {
+        try skipTimingSensitiveTestOnCI()
         let p = try long()
         let files = RedactionSafety.FileLookups()
         func preview(_ commands: [EditCommand]) throws {
@@ -216,6 +220,7 @@ final class HotPathBenchmarks: XCTestCase {
 
     /// Commands that touch many clips at once.
     func testBigEditsOnALongProject() throws {
+        try skipTimingSensitiveTestOnCI()
         let p = try long()
         func batch(_ label: String, _ commands: [EditCommand]) throws {
             var working = p
@@ -234,6 +239,7 @@ final class HotPathBenchmarks: XCTestCase {
     /// What opening the project (and recovering a journal snapshot) does
     /// besides decoding: it remembers the redactions' sources and files.
     func testMigratingALongProject() throws {
+        try skipTimingSensitiveTestOnCI()
         let p = try long()
         let folder = try LongProject.folder(for: p)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -242,6 +248,7 @@ final class HotPathBenchmarks: XCTestCase {
     }
 
     func testSavingAndLoadingALongProject() throws {
+        try skipTimingSensitiveTestOnCI()
         let p = try long()
         let encoder = ProjectFile.encoder()
         var data = Data()

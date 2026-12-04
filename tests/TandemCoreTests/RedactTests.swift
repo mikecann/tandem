@@ -682,6 +682,8 @@ final class RedactTests: XCTestCase {
                 assertValid(c.project)
                 // And the camera's own redaction there still works.
                 try c.run("Hide board", .redact(range: TimeRange(start: t(10), end: t(15)), rect: email, mediaID: "med_camera"))
+                XCTAssertEqual(c.clips("Privacy (Camera)").map(\.range), [TimeRange(start: t(10), end: t(15))])
+                assertCovered(c, "Privacy (Camera)")
                 assertValid(c.project)
             }
         }

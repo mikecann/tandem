@@ -54,14 +54,21 @@ struct Draws {
     mutating func fraction() -> Double { Double(next() % 10_001) / 10_000 }
 }
 
-/// Why a run failed: which invariant (`kind`, compared while shrinking so a
-/// shrink doesn't wander off to a different bug) and what was seen.
+/// Why a run failed: which invariant (`kind`) and what was seen.
 struct PropertyFailure: Error, CustomStringConvertible {
     var step: Int
     var kind: String
     var message: String
 
     var description: String { "step \(step + 1): [\(kind)] \(message)" }
+
+    /// Which failure this is, for telling one bug from another: the
+    /// invariant and the words of the message, numbers and IDs aside. A
+    /// shrink keeps only changes that fail the same way, so it can't
+    /// wander off to a different bug under the same invariant.
+    var group: String {
+        kind + ":" + message.prefix(60).split(separator: " ").filter { $0.allSatisfy { $0.isLetter } }.joined(separator: " ")
+    }
 }
 
 struct StatefulProperty<Setup, Step> {
@@ -95,8 +102,7 @@ struct StatefulProperty<Setup, Step> {
             let count = random.int(length)
             let steps = (0..<count).map { _ in step(&random) }
             guard let failure = run(start, steps) else { continue }
-            // Grouped by invariant and the message's words, numbers aside.
-            let kind = failure.kind + ":" + failure.message.prefix(60).filter { $0.isLetter || $0 == " " }
+            let kind = failure.group
             if kinds.contains(kind) { continue }
             kinds.insert(kind)
             let (shrunk, last) = minimise(start, steps, failure, budget: shrinkBudget)
@@ -117,7 +123,7 @@ struct StatefulProperty<Setup, Step> {
         func attempt(_ candidate: [Step]) -> Bool {
             guard runs < budget else { return false }
             runs += 1
-            guard let found = run(start, candidate), found.kind == bestFailure.kind else { return false }
+            guard let found = run(start, candidate), found.group == bestFailure.group else { return false }
             best = Array(candidate.prefix(found.step + 1))
             bestFailure = found
             return true
@@ -159,7 +165,7 @@ var propertyDeepFuzz: Bool { ProcessInfo.processInfo.environment["TANDEM_PROPERT
 func propertySeeds(base: UInt64, count: Int) -> [UInt64] {
     let env = ProcessInfo.processInfo.environment
     if let one = env["TANDEM_PROPERTY_SEED"].flatMap(UInt64.init) { return [one] }
-    let total = env["TANDEM_PROPERTY_SEEDS"].flatMap(Int.init) ?? count
+    let total = max(0, env["TANDEM_PROPERTY_SEEDS"].flatMap(Int.init) ?? count)
     let start = env["TANDEM_PROPERTY_SEED_BASE"].flatMap(UInt64.init) ?? base
     return (0..<UInt64(total)).map { start &+ $0 }
 }
