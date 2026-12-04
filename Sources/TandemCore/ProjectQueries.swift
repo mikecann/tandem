@@ -27,6 +27,16 @@ extension Project {
                 audioTracks[location.index] = newValue
             }
         }
+        // Edits change a clip in place (`p[location].clips[i] = clip`).
+        // Through get and set, the track's clips were shared with the copy
+        // the getter made, so each change copied every clip on the track.
+        _modify {
+            if location.kind == .video {
+                yield &videoTracks[location.index]
+            } else {
+                yield &audioTracks[location.index]
+            }
+        }
     }
 
     public func location(ofTrack id: String) -> TrackLocation? {
@@ -133,9 +143,15 @@ extension Project {
 
     /// Clears link groups with only one member left.
     mutating func normalizeLinkGroups() {
+        // Every command ends here, so it reads each clip's group in place
+        // rather than copying every clip into one list first.
         var counts: [String: Int] = [:]
-        for clip in allTracks.flatMap(\.clips) {
-            if let group = clip.linkGroup { counts[group, default: 0] += 1 }
+        for tracks in [videoTracks, audioTracks] {
+            for track in tracks {
+                for index in track.clips.indices {
+                    if let group = track.clips[index].linkGroup { counts[group, default: 0] += 1 }
+                }
+            }
         }
         guard counts.values.contains(1) else { return }
         for location in trackLocations {
