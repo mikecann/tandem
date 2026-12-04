@@ -140,11 +140,6 @@ extension Time: Codable {
     }
 }
 
-extension Time {
-    /// Where this time reads back from a save (`encode`, then decoding).
-    var savedTime: Time { Time(seconds: (seconds * 1_000_000).rounded() / 1_000_000) }
-}
-
 extension Time: CustomStringConvertible {
     /// `mm:ss.mmm`, or `h:mm:ss.mmm` past an hour. Used in logs and the CLI.
     public var description: String {
@@ -216,26 +211,6 @@ public struct FrameRate: Codable, Hashable, Sendable {
 public struct TimeRange: Codable, Hashable, Sendable {
     public var start: Time
     public var duration: Time
-
-    enum CodingKeys: String, CodingKey { case start, duration }
-
-    /// Written like a clip (`Clip.encode`): its length from its rounded
-    /// start to its rounded end, so a range that ended where another
-    /// starts (a redaction's protected sources and the frame after them)
-    /// still does once read back.
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(start, forKey: .start)
-        try c.encode(savedDuration, forKey: .duration)
-    }
-
-    /// The length a save keeps: from where `start` reads back to where
-    /// `end` reads back. The range's own length when both are on the
-    /// sample grid, as every time is at a whole frame rate.
-    var savedDuration: Time {
-        let length = end.savedTime - start.savedTime
-        return length > .zero ? length : duration
-    }
 
     public init(start: Time, duration: Time) {
         self.start = start

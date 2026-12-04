@@ -1211,6 +1211,28 @@ extension Track {
         hidden = try c.decode(.hidden, or: false)
         targeted = try c.decode(.targeted, or: true)
         rippleMode = try c.decode(.rippleMode, or: .cut)
+        mendSeams()
+    }
+
+    /// Times are saved to the microsecond and read back on the 48 kHz
+    /// sample grid, and an NTSC frame (29.97, 59.94) isn't a whole number
+    /// of samples. So two clips cut on such a frame can read back a sample
+    /// apart: overlapping, which the next edit's `closeSlivers` tidies, or
+    /// with a gap, which under a transition made every later edit fail
+    /// ("joins clips that don't meet"). Mends both the way that edit would:
+    /// the later clip's head moves to the earlier one's end, keeping its
+    /// picture where it was. Nothing an edit can make is changed, since
+    /// edits leave neither a sliver nor a transition over a gap.
+    mutating func mendSeams() {
+        let slack = Time(flicks: 2 * Time.flicksPerSample48k)
+        for transition in transitions {
+            guard let from = transition.fromClipID.flatMap(index(ofClip:)),
+                  let to = transition.toClipID.flatMap(index(ofClip:)) else { continue }
+            let end = clips[from].end
+            let gap = clips[to].start - end
+            if gap > .zero, gap <= slack, clips[to].end > end { clips[to].moveHead(to: end) }
+        }
+        closeSlivers()
     }
 }
 
@@ -1285,38 +1307,6 @@ extension Clip {
         audio = try c.decodeIfPresent(AudioProperties.self, forKey: .audio)
         keyframes = try c.decode(.keyframes, or: [:])
         tags = try c.decode(.tags, or: [])
-    }
-}
-
-extension Clip {
-    /// Written with its length from its rounded start to its rounded end.
-    /// A time is saved to the microsecond and read back on the nearest
-    /// 48 kHz sample, and an NTSC frame (29.97, 59.94 fps) isn't a whole
-    /// number of samples. Rounding a clip's start and length on their own
-    /// could put its end a sample either side of the next clip's start,
-    /// which is that same cut rounded once: the reopened clips overlapped
-    /// (failing validation), or left a sample's gap that a transition across
-    /// the cut refused, and every edit after it with it. This way every edge
-    /// is one time rounded once, so edges that met still meet. On the sample
-    /// grid it's the clip's own length, as before.
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encodeIfPresent(name, forKey: .name)
-        try c.encode(content, forKey: .content)
-        try c.encode(start, forKey: .start)
-        try c.encode(TimeRange(start: start, duration: duration).savedDuration, forKey: .duration)
-        try c.encode(sourceStart, forKey: .sourceStart)
-        try c.encode(speed, forKey: .speed)
-        try c.encode(freezeFrame, forKey: .freezeFrame)
-        try c.encodeIfPresent(holdsEdges, forKey: .holdsEdges)
-        try c.encodeIfPresent(heldFrames, forKey: .heldFrames)
-        try c.encode(enabled, forKey: .enabled)
-        try c.encodeIfPresent(linkGroup, forKey: .linkGroup)
-        try c.encodeIfPresent(video, forKey: .video)
-        try c.encodeIfPresent(audio, forKey: .audio)
-        try c.encode(keyframes, forKey: .keyframes)
-        try c.encode(tags, forKey: .tags)
     }
 }
 

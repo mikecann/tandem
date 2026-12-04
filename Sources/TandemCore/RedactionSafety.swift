@@ -984,7 +984,10 @@ public enum RedactionSafety {
     /// Every picture of a protected file is checked against every policy
     /// on every edit, and nearly all of them are nowhere near it.
     static func mayShow(_ clip: Clip, any sources: [TimeRange], media: MediaItem?, frame: Time, ends: (first: Time, last: Time)? = nil) -> Bool {
-        guard media?.kind != .image, !clip.freezeFrame, clip.holds.isEmpty, clip.speed > 0.0001 else { return true }
+        // Past the editor's top speed (a clip written in with `insertClip`
+        // or `updateClip` can be), one sample of timeline rounding is
+        // seconds of file, so those get the full answer too.
+        guard media?.kind != .image, !clip.freezeFrame, clip.holds.isEmpty, clip.speed > 0.0001, clip.speed <= Editing.maximumSpeed else { return true }
         let (first, last) = ends ?? fileEnds(media, frame: frame)
         var low = min(clip.sourceStart, clip.sourceEnd)
         var high = max(clip.sourceStart, clip.sourceEnd)

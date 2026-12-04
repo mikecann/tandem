@@ -592,6 +592,13 @@ final class TimelineRun {
             if let problem = differs(decoded.project, migrated) {
                 return fail(index, "persistence", "reopening would change the project: \(problem)")
             }
+            // The reopened project must pass the privacy gate too, or the
+            // first edit after reopening is refused.
+            do {
+                try RedactionSafety.requireCoverage(migrated, protecting: RedactionSafety.protections(in: migrated))
+            } catch {
+                return fail(index, "privacy", "after reopening, a redaction isn't covered: \(error)")
+            }
         } catch {
             return fail(index, "persistence", "couldn't save and read back: \(error)")
         }

@@ -84,6 +84,20 @@ final class PrivacySpeedTests: XCTestCase {
         XCTAssertGreaterThan(skipped, 1_000, "the check skips something")
     }
 
+    /// Found by a cross-lab review: `insertClip` and `updateClip` take any
+    /// speed, and at 200,000x a sample of timeline rounding is seconds of
+    /// file, well past the skip's margin. A two-frame clip at 29.97 still
+    /// shows a sliver of a range that starts after its nominal end.
+    func testCoverageChecksAClipFasterThanTheEditorAllows() {
+        let rate = FrameRate(30000, 1001)
+        let item = MediaItem(id: "med_a", path: "a.mov", kind: .video, role: .screen, duration: t(20_000), frameRate: rate, hasVideo: true)
+        let clip = Clip(id: "clip_a", content: .media(mediaID: item.id), start: .zero, duration: Time.frames(2, at: rate),
+                        sourceStart: .zero, speed: 200_000, holdEdges: true)
+        let sources = [TimeRange(start: t(13_347.8), end: t(13_350))]
+        XCTAssertNotEqual(RedactionSafety.intervals(clip, sources: sources, media: item, frame: rate.frameDuration), [])
+        XCTAssertTrue(RedactionSafety.mayShow(clip, any: sources, media: item, frame: rate.frameDuration))
+    }
+
     /// The lookups a batch or a drag shares remember answers only for the
     /// media list they saw: a file added since is still checked.
     func testSharedLookupsNoticeANewAliasOfAProtectedFile() throws {
