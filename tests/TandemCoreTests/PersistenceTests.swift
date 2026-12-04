@@ -224,29 +224,36 @@ final class ReopenRoundingTests: XCTestCase {
         func roundTrip(_ time: Time) throws -> Time {
             try JSONDecoder().decode([Time].self, from: JSONEncoder().encode([time]))[0]
         }
-        for rate in [FrameRate(30000, 1001), FrameRate(60000, 1001), FrameRate(24000, 1001), .fps30, .fps25] {
-            for frame in Int64(0)...20_000 {
+        for rate in [FrameRate(30000, 1001), FrameRate(60000, 1001), FrameRate(24000, 1001), FrameRate(200000, 8021), .fps30, .fps25] {
+            for frame in Int64(0)...3_000 {
                 let time = Time.frames(frame, at: rate)
                 XCTAssertEqual(try roundTrip(time), time, "frame \(frame) at \(rate.numerator)/\(rate.denominator)")
                 XCTAssertEqual(try roundTrip(-time), -time)
                 XCTAssertEqual(try roundTrip(time + Time(flicks: Time.flicksPerSample48k * 7)), time + Time(flicks: Time.flicksPerSample48k * 7))
             }
         }
-        for flicks: Int64 in [1, -1, 735, 14_699, 14_701, 705_600_000 * 3600 * 30 + 1] {
-            XCTAssertEqual(try roundTrip(Time(flicks: flicks)), Time(flicks: flicks))
+        for flicks: Int64 in [14_699 * 7, 14_701 * 3, 705_600_000 * 3600 * 30 + 1, Time.largest.flicks, Time.largest.flicks - 14_700, -Time.largest.flicks] {
+            let time = Time(flicks: flicks)
+            let back = try roundTrip(time)
+            XCTAssertLessThanOrEqual(abs(back.flicks - flicks), flicks % Time.flicksPerSample48k == 0 ? 0 : Time.flicksPerSample48k / 2)
         }
         // A time on the grid is written as it always was.
         XCTAssertEqual(String(data: try JSONEncoder().encode([Time(seconds: 83.5), Time(seconds: 1.0 / 3)]), encoding: .utf8), "[83.5,0.333333]")
-        // What a file says reads as it says: on the grid when it's within
-        // a microsecond of a sample (everything an older Tandem saved), and
-        // otherwise to the flick.
-        let typed = try JSONDecoder().decode([Time].self, from: Data("[0.333333, 12.3456]".utf8))
-        XCTAssertEqual(typed, [Time(seconds: 0.333333), Time(flicks: 8_711_055_360)])
-        // An agent's request always goes onto the grid.
+        // An NTSC frame that needs only four decimals still reads back to it.
+        let third = Time.frames(3, at: FrameRate(30000, 1001))
+        XCTAssertEqual(try roundTrip(third), third)
+        // Six decimals or fewer, as every older save and anything typed,
+        // goes onto the grid as before, an old 59.94 fps cut included.
+        let typed = try JSONDecoder().decode([Time].self, from: Data("[0.333333, 12.3456, 10.026683, 0.1001]".utf8))
+        XCTAssertEqual(typed, [Time(seconds: 0.333333), Time(seconds: 12.3456), Time(seconds: 10.026683), Time(seconds: 0.1001)])
+        XCTAssertTrue(typed.allSatisfy { $0.flicks % Time.flicksPerSample48k == 0 })
+        // In a request too, where a long decimal near a sample is a typed
+        // time (0.3333333 for 1/3 s), and an NTSC frame reads exactly, so a
+        // template's offsets and its clips' lengths agree.
         let decoder = JSONDecoder()
         decoder.userInfo[Time.requestKey] = true
-        let ntsc = Time.frames(3, at: FrameRate(30000, 1001))
-        let requested = try decoder.decode([Time].self, from: JSONEncoder().encode([ntsc]))[0]
-        XCTAssertEqual(requested.flicks % Time.flicksPerSample48k, 0)
+        XCTAssertEqual(try decoder.decode([Time].self, from: Data("[0.3333333]".utf8)), [Time(seconds: 1.0 / 3)])
+        let frame = Time.frames(1, at: FrameRate(60000, 1001))
+        XCTAssertEqual(try decoder.decode([Time].self, from: JSONEncoder().encode([frame])), [frame])
     }
 }

@@ -1958,10 +1958,15 @@ public enum Editing {
     static func updateMarker(_ p: inout Project, _ markerID: String, _ patch: JSONValue) throws {
         guard let index = p.markers.firstIndex(where: { $0.id == markerID }) else { throw EditError.notFound("marker \(markerID)") }
         try requireObject(patch, forbidden: ["id"], what: "marker")
-        let marker: Marker = try JSONValue.applyMergePatch(patch, to: p.markers[index])
-        // As `addMarker` asks: a patch could otherwise put one before the
-        // video starts (an agent's -0.00002 from rounding).
-        guard marker.time >= .zero, marker.duration >= .zero else { throw EditError.invalid("markers need a time of 0 or later") }
+        var marker: Marker = try JSONValue.applyMergePatch(patch, to: p.markers[index])
+        // As `addMarker` asks, a marker is on the timeline: a patch could
+        // put one before the video starts. Within a frame of the start is
+        // rounding (an agent's -0.00002), and older Tandems took it, so a
+        // journal of one still replays: it goes to the start.
+        let frame = p.settings.frameRate.frameDuration
+        guard marker.time > -frame, marker.duration > -frame else { throw EditError.invalid("markers need a time of 0 or later") }
+        marker.time = max(marker.time, .zero)
+        marker.duration = max(marker.duration, .zero)
         p.markers[index] = marker
         p.markers.sort { $0.time < $1.time }
     }

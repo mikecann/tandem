@@ -128,10 +128,10 @@ extension Time: Codable {
         guard seconds.isFinite, !request || abs(seconds) <= Time.largestRequestedSeconds else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "\(seconds) isn't a time Tandem can use. Give seconds, like 83.5.")
         }
-        // A time saved off the sample grid (`encode`) reads back to the
-        // flick. Anything else, an agent's request included, goes onto the
-        // grid as it always has.
-        if !request, let exact = Time.offGrid(seconds: seconds) {
+        // A time written off the sample grid (`encode`) reads back to the
+        // flick. Anything else, every time an older Tandem saved and what
+        // people and agents type, goes onto the grid as it always has.
+        if let exact = Time.offGrid(seconds: seconds) {
             self.init(flicks: exact)
         } else {
             self.init(seconds: seconds)
@@ -150,29 +150,36 @@ extension Time: Codable {
         // end) could round apart from the next clip's start: two clips
         // overlapping by a sample, or a sample's gap under a transition that
         // then refused every edit after reopening. Written in full, it
-        // reads back exactly (`offGrid`).
-        if flicks % Time.flicksPerSample48k == 0 {
+        // reads back exactly (`offGrid`). One that needs six decimals or
+        // fewer (frame 3 at 29.97 fps is 0.1001 s) goes up by the least a
+        // Double can, which keeps its flick, so it isn't read as typed.
+        if flicks % Time.flicksPerSample48k == 0 || abs(seconds) > Time.exactSeconds {
             try container.encode((seconds * 1_000_000).rounded() / 1_000_000)
         } else {
-            try container.encode(seconds)
+            try container.encode(Time.hasSixDecimals(seconds) ? seconds.nextUp : seconds)
         }
     }
 
-    /// The flicks `seconds` was written from, when it's a time `encode`
-    /// wrote off the sample grid: one with more than six decimals, or one
-    /// further than 0.05 of a sample from the grid (an NTSC frame like
-    /// 0.1001 s, and any sum of frames and samples, sits at least 0.2 of a
-    /// sample off). A time saved on the grid, to six decimals, is within
-    /// 0.024 of a sample, so it still goes onto the grid, as everything an
-    /// older Tandem saved does. A Double carries a time to the flick for
-    /// days, far past any video.
+    /// How far from zero `encode` writes a time off the grid in full: a
+    /// Double carries flicks exactly to well past this (about 11 days).
+    static let exactSeconds = 1e6
+
+    static func hasSixDecimals(_ seconds: Double) -> Bool {
+        (seconds * 1_000_000).rounded() / 1_000_000 == seconds
+    }
+
+    /// The flicks `seconds` was written from, when `encode` wrote it off
+    /// the sample grid: more than six decimals, and more than 0.01 of a
+    /// sample off the grid. Six decimals or fewer is how every time was
+    /// saved before, and how people type them, so those still go onto the
+    /// grid, as does a long decimal within 0.01 of a sample (an agent's
+    /// 0.3333333 for a cut at 1/3 s). An NTSC frame is at least 0.2 of a
+    /// sample off the grid.
     static func offGrid(seconds: Double) -> Int64? {
+        guard abs(seconds) <= exactSeconds, !hasSixDecimals(seconds) else { return nil }
         let samples = seconds * 48_000
-        let sixDecimals = (seconds * 1_000_000).rounded() / 1_000_000 == seconds
-        guard !sixDecimals || abs(samples - samples.rounded()) > 0.05 else { return nil }
-        let flicks = (seconds * Double(flicksPerSecond)).rounded()
-        guard abs(flicks) <= Double(largest.flicks) else { return nil }
-        return Int64(flicks)
+        guard abs(samples - samples.rounded()) > 0.01 else { return nil }
+        return Int64((seconds * Double(flicksPerSecond)).rounded())
     }
 }
 
