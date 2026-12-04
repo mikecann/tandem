@@ -182,12 +182,16 @@ func shrinkDraws(_ values: [UInt32]) -> [[UInt32]] {
 /// The first place two values differ, as a path such as
 /// `videoTracks[1].clips[3].start`, by walking them with `Mirror`. For
 /// failure messages, where "the projects differ" alone says nothing.
-func firstDifference(_ a: Any, _ b: Any, path: String = "") -> String? {
+/// With `timeTolerance`, `Time`s that close count as the same.
+func firstDifference(_ a: Any, _ b: Any, path: String = "", timeTolerance: Int64 = 0) -> String? {
+    if timeTolerance > 0, let ta = a as? Time, let tb = b as? Time {
+        return abs(ta.flicks - tb.flicks) <= timeTolerance ? nil : "\(path): \(ta.flicks) vs \(tb.flicks) flicks"
+    }
     let ma = Mirror(reflecting: a)
     let mb = Mirror(reflecting: b)
     // An enum (Optional too) is its case name, then its payload.
     if ma.displayStyle == .enum, mb.displayStyle == .enum, let pa = ma.children.first, let pb = mb.children.first, pa.label == pb.label {
-        return firstDifference(pa.value, pb.value, path: "\(path).\(pa.label ?? "?")")
+        return firstDifference(pa.value, pb.value, path: "\(path).\(pa.label ?? "?")", timeTolerance: timeTolerance)
     }
     if ma.children.isEmpty || mb.children.isEmpty || ma.displayStyle == .enum {
         let sa = String(reflecting: a), sb = String(reflecting: b)
@@ -201,14 +205,14 @@ func firstDifference(_ a: Any, _ b: Any, path: String = "") -> String? {
             return sa == sb ? nil : "\(path): \(sa.count) vs \(sb.count) entries, \(Set(sa).symmetricDifference(Set(sb)).sorted().prefix(2).joined(separator: " | ").prefix(400))"
         }
         for i in 0..<min(ca.count, cb.count) {
-            if let d = firstDifference(ca[i].value, cb[i].value, path: "\(path)[\(i)]") { return d }
+            if let d = firstDifference(ca[i].value, cb[i].value, path: "\(path)[\(i)]", timeTolerance: timeTolerance) { return d }
         }
         return ca.count == cb.count ? nil : "\(path): \(ca.count) vs \(cb.count) items"
     }
     let ca = Array(ma.children), cb = Array(mb.children)
     for (x, y) in zip(ca, cb) {
         let label = x.label ?? "?"
-        if let d = firstDifference(x.value, y.value, path: path.isEmpty ? label : "\(path).\(label)") { return d }
+        if let d = firstDifference(x.value, y.value, path: path.isEmpty ? label : "\(path).\(label)", timeTolerance: timeTolerance) { return d }
     }
     return ca.count == cb.count ? nil : "\(path): different shapes"
 }

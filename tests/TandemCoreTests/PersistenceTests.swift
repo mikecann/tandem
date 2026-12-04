@@ -185,7 +185,8 @@ final class ReopenRoundingTests: XCTestCase {
     /// ending a sample either side of where the next one starts. The
     /// reopened project failed validation, and where that left a sample's
     /// gap under a transition ("joins clips that don't meet"), every edit
-    /// after reopening was refused. Times off the grid now save in full.
+    /// after reopening was refused. A clip now saves its length from its
+    /// rounded start to its rounded end (`Clip.encode`).
     func testClipsCutOnNTSCFramesStillMeetAfterReopening() throws {
         let rate = FrameRate(60000, 1001)
         func saved(_ time: Time) -> Time { Time(seconds: (time.seconds * 1_000_000).rounded() / 1_000_000) }
@@ -208,8 +209,7 @@ final class ReopenRoundingTests: XCTestCase {
             assertValid(reopened)
             let clips = try XCTUnwrap(reopened.track(named: "Screen")?.clips)
             XCTAssertEqual(clips[0].end, clips[1].start)
-            XCTAssertEqual(clips[1].start, cut, "on the frame, as it was saved")
-            XCTAssertEqual(reopened, c.project)
+            XCTAssertLessThanOrEqual(abs(clips[1].start.flicks - cut.flicks), Time.flicksPerSample48k / 2, "on the sample nearest the cut")
             let again = try JSONDecoder().decode(ProjectFile.Envelope.self, from: ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: reopened))).project
             XCTAssertEqual(again, reopened, "a second save changes nothing")
             let next = ProjectCoordinator(project: reopened)
@@ -217,43 +217,17 @@ final class ReopenRoundingTests: XCTestCase {
         }
     }
 
-    /// Every time an edit can make reads back exactly: on the sample grid
-    /// to six decimals as before, NTSC frames and other times off it in
-    /// full. What an agent sends still goes onto the grid.
-    func testTimesReadBackExactly() throws {
-        func roundTrip(_ time: Time) throws -> Time {
-            try JSONDecoder().decode([Time].self, from: JSONEncoder().encode([time]))[0]
+    /// A range that ends where another starts (a redaction's protected
+    /// frames and the frame after them) still does after a save.
+    func testRangesThatMeetStillMeetAfterASave() throws {
+        let rate = FrameRate(30000, 1001)
+        for (from, to) in [(1, 62), (3, 7), (7, 600)] {
+            let ranges = [TimeRange(start: Time.frames(Int64(from), at: rate), end: Time.frames(Int64(to), at: rate)),
+                          TimeRange(start: Time.frames(Int64(to), at: rate), duration: Time.frames(1, at: rate))]
+            let back = try JSONDecoder().decode([TimeRange].self, from: JSONEncoder().encode(ranges))
+            XCTAssertEqual(back[0].end, back[1].start)
         }
-        for rate in [FrameRate(30000, 1001), FrameRate(60000, 1001), FrameRate(24000, 1001), FrameRate(200000, 8021), .fps30, .fps25] {
-            for frame in Int64(0)...3_000 {
-                let time = Time.frames(frame, at: rate)
-                XCTAssertEqual(try roundTrip(time), time, "frame \(frame) at \(rate.numerator)/\(rate.denominator)")
-                XCTAssertEqual(try roundTrip(-time), -time)
-                XCTAssertEqual(try roundTrip(time + Time(flicks: Time.flicksPerSample48k * 7)), time + Time(flicks: Time.flicksPerSample48k * 7))
-            }
-        }
-        for flicks: Int64 in [14_699 * 7, 14_701 * 3, 705_600_000 * 3600 * 30 + 1, Time.largest.flicks, Time.largest.flicks - 14_700, -Time.largest.flicks] {
-            let time = Time(flicks: flicks)
-            let back = try roundTrip(time)
-            XCTAssertLessThanOrEqual(abs(back.flicks - flicks), flicks % Time.flicksPerSample48k == 0 ? 0 : Time.flicksPerSample48k / 2)
-        }
-        // A time on the grid is written as it always was.
-        XCTAssertEqual(String(data: try JSONEncoder().encode([Time(seconds: 83.5), Time(seconds: 1.0 / 3)]), encoding: .utf8), "[83.5,0.333333]")
-        // An NTSC frame that needs only four decimals still reads back to it.
-        let third = Time.frames(3, at: FrameRate(30000, 1001))
-        XCTAssertEqual(try roundTrip(third), third)
-        // Six decimals or fewer, as every older save and anything typed,
-        // goes onto the grid as before, an old 59.94 fps cut included.
-        let typed = try JSONDecoder().decode([Time].self, from: Data("[0.333333, 12.3456, 10.026683, 0.1001]".utf8))
-        XCTAssertEqual(typed, [Time(seconds: 0.333333), Time(seconds: 12.3456), Time(seconds: 10.026683), Time(seconds: 0.1001)])
-        XCTAssertTrue(typed.allSatisfy { $0.flicks % Time.flicksPerSample48k == 0 })
-        // In a request too, where a long decimal near a sample is a typed
-        // time (0.3333333 for 1/3 s), and an NTSC frame reads exactly, so a
-        // template's offsets and its clips' lengths agree.
-        let decoder = JSONDecoder()
-        decoder.userInfo[Time.requestKey] = true
-        XCTAssertEqual(try decoder.decode([Time].self, from: Data("[0.3333333]".utf8)), [Time(seconds: 1.0 / 3)])
-        let frame = Time.frames(1, at: FrameRate(60000, 1001))
-        XCTAssertEqual(try decoder.decode([Time].self, from: JSONEncoder().encode([frame])), [frame])
+        let grid = TimeRange(start: Time(seconds: 1.5), duration: Time(seconds: 2.25))
+        XCTAssertEqual(try JSONDecoder().decode(TimeRange.self, from: JSONEncoder().encode(grid)), grid)
     }
 }

@@ -1288,6 +1288,38 @@ extension Clip {
     }
 }
 
+extension Clip {
+    /// Written with its length from its rounded start to its rounded end.
+    /// A time is saved to the microsecond and read back on the nearest
+    /// 48 kHz sample, and an NTSC frame (29.97, 59.94 fps) isn't a whole
+    /// number of samples. Rounding a clip's start and length on their own
+    /// could put its end a sample either side of the next clip's start,
+    /// which is that same cut rounded once: the reopened clips overlapped
+    /// (failing validation), or left a sample's gap that a transition across
+    /// the cut refused, and every edit after it with it. This way every edge
+    /// is one time rounded once, so edges that met still meet. On the sample
+    /// grid it's the clip's own length, as before.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encode(content, forKey: .content)
+        try c.encode(start, forKey: .start)
+        try c.encode(TimeRange(start: start, duration: duration).savedDuration, forKey: .duration)
+        try c.encode(sourceStart, forKey: .sourceStart)
+        try c.encode(speed, forKey: .speed)
+        try c.encode(freezeFrame, forKey: .freezeFrame)
+        try c.encodeIfPresent(holdsEdges, forKey: .holdsEdges)
+        try c.encodeIfPresent(heldFrames, forKey: .heldFrames)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encodeIfPresent(linkGroup, forKey: .linkGroup)
+        try c.encodeIfPresent(video, forKey: .video)
+        try c.encodeIfPresent(audio, forKey: .audio)
+        try c.encode(keyframes, forKey: .keyframes)
+        try c.encode(tags, forKey: .tags)
+    }
+}
+
 extension VideoProperties {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

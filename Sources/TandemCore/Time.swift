@@ -128,59 +128,21 @@ extension Time: Codable {
         guard seconds.isFinite, !request || abs(seconds) <= Time.largestRequestedSeconds else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "\(seconds) isn't a time Tandem can use. Give seconds, like 83.5.")
         }
-        // A time written off the sample grid (`encode`) reads back to the
-        // flick. Anything else, every time an older Tandem saved and what
-        // people and agents type, goes onto the grid as it always has.
-        if let exact = Time.offGrid(seconds: seconds) {
-            self.init(flicks: exact)
-        } else {
-            self.init(seconds: seconds)
-        }
+        self.init(seconds: seconds)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        // On the sample grid, six decimals: 1 µs, well inside half a 48 kHz
-        // sample (10.4 µs), so decoding always lands back on the same
-        // sample, and files stay readable.
-        //
-        // Off it, every digit. An NTSC frame (29.97, 59.94 fps) isn't a
-        // whole number of samples, so a cut on one used to read back on the
-        // nearest sample, and a clip's start and length (saved, unlike its
-        // end) could round apart from the next clip's start: two clips
-        // overlapping by a sample, or a sample's gap under a transition that
-        // then refused every edit after reopening. Written in full, it
-        // reads back exactly (`offGrid`). One that needs six decimals or
-        // fewer (frame 3 at 29.97 fps is 0.1001 s) goes up by the least a
-        // Double can, which keeps its flick, so it isn't read as typed.
-        if flicks % Time.flicksPerSample48k == 0 || abs(seconds) > Time.exactSeconds {
-            try container.encode((seconds * 1_000_000).rounded() / 1_000_000)
-        } else {
-            try container.encode(Time.hasSixDecimals(seconds) ? seconds.nextUp : seconds)
-        }
+        // Six decimals is 1 µs, well inside half a 48 kHz sample (10.4 µs),
+        // so decoding always lands back on the same sample.
+        let rounded = (seconds * 1_000_000).rounded() / 1_000_000
+        try container.encode(rounded)
     }
+}
 
-    /// How far from zero `encode` writes a time off the grid in full: a
-    /// Double carries flicks exactly to well past this (about 11 days).
-    static let exactSeconds = 1e6
-
-    static func hasSixDecimals(_ seconds: Double) -> Bool {
-        (seconds * 1_000_000).rounded() / 1_000_000 == seconds
-    }
-
-    /// The flicks `seconds` was written from, when `encode` wrote it off
-    /// the sample grid: more than six decimals, and more than 0.01 of a
-    /// sample off the grid. Six decimals or fewer is how every time was
-    /// saved before, and how people type them, so those still go onto the
-    /// grid, as does a long decimal within 0.01 of a sample (an agent's
-    /// 0.3333333 for a cut at 1/3 s). An NTSC frame is at least 0.2 of a
-    /// sample off the grid.
-    static func offGrid(seconds: Double) -> Int64? {
-        guard abs(seconds) <= exactSeconds, !hasSixDecimals(seconds) else { return nil }
-        let samples = seconds * 48_000
-        guard abs(samples - samples.rounded()) > 0.01 else { return nil }
-        return Int64((seconds * Double(flicksPerSecond)).rounded())
-    }
+extension Time {
+    /// Where this time reads back from a save (`encode`, then decoding).
+    var savedTime: Time { Time(seconds: (seconds * 1_000_000).rounded() / 1_000_000) }
 }
 
 extension Time: CustomStringConvertible {
@@ -254,6 +216,26 @@ public struct FrameRate: Codable, Hashable, Sendable {
 public struct TimeRange: Codable, Hashable, Sendable {
     public var start: Time
     public var duration: Time
+
+    enum CodingKeys: String, CodingKey { case start, duration }
+
+    /// Written like a clip (`Clip.encode`): its length from its rounded
+    /// start to its rounded end, so a range that ended where another
+    /// starts (a redaction's protected sources and the frame after them)
+    /// still does once read back.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(start, forKey: .start)
+        try c.encode(savedDuration, forKey: .duration)
+    }
+
+    /// The length a save keeps: from where `start` reads back to where
+    /// `end` reads back. The range's own length when both are on the
+    /// sample grid, as every time is at a whole frame rate.
+    var savedDuration: Time {
+        let length = end.savedTime - start.savedTime
+        return length > .zero ? length : duration
+    }
 
     public init(start: Time, duration: Time) {
         self.start = start
