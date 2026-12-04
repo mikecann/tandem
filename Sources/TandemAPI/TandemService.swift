@@ -817,8 +817,7 @@ public final class TandemService: @unchecked Sendable {
     /// would, and reports the outcome without committing.
     func dryRun(_ submitted: EditBatch) throws -> ApplyResult {
         let (project, revision) = coordinator.snapshot()
-        // As the coordinator will apply it.
-        let batch = Editing.keepingMarkersOnTheTimeline(submitted, in: project)
+        var batch = submitted
         if batch.changesMedia, let expected = batch.expectedRevision, expected != revision {
             throw ServiceError.wrap(EditError.staleRevision(expected: expected, actual: revision))
         }
@@ -826,7 +825,8 @@ public final class TandemService: @unchecked Sendable {
         var working = project
         var context = EditContext(sourceFolder: folder.root)
         let issues: [ValidationIssue]
-        do { issues = try Editing.apply(batch, to: &working, context: &context) }
+        // As the coordinator will apply it.
+        do { issues = try Editing.applyKeepingMarkersOnTheTimeline(&batch, to: &working, context: &context) }
         catch { throw ServiceError.wrap(error) }
         let diff = ClipDiff(project, working)
         // Applied, it measures them (`ApplyRequest.run`); a dry run says.

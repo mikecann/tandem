@@ -787,5 +787,15 @@ final class MarkerReplayTests: XCTestCase {
         XCTAssertEqual(readded.time, t(12))
         XCTAssertEqual(readded.duration, t(3))
         XCTAssertEqual(readded.name, "Intro")
+
+        // And for one an earlier edit moved, like a ripple.
+        let rippled = ProjectCoordinator(project: then.project, revision: then.revision)
+        try rippled.apply(EditBatch(label: "Room", commands: [
+            .insertTime(at: t(-1), duration: t(4)),
+            .updateMarker(markerID: "mk_s2", patch: .object(["name": .string("Intro")])),
+        ]))
+        let pushed = try XCTUnwrap(rippled.project.markers.first { $0.id == "mk_s2" })
+        XCTAssertEqual(pushed.time.seconds, 4 - 0.00002, accuracy: 0.000001)
+        XCTAssertEqual(pushed.name, "Intro")
     }
 }

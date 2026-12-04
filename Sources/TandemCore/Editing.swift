@@ -9,6 +9,25 @@ public enum Editing {
     /// Commit, recovery and preflight share the same atomic batch validation.
     @discardableResult
     public static func apply(_ batch: EditBatch, to project: inout Project, context: inout EditContext) throws -> [ValidationIssue] {
+        var batch = batch
+        return try apply(&batch, to: &project, context: &context, adjusting: nil)
+    }
+
+    /// `apply`, with each `updateMarker` patch keeping its marker on the
+    /// timeline, as `addMarker` would have it: a time or length the patch
+    /// would leave below 0 (an agent's -0.00002 from rounding, or a marker
+    /// an older Tandem left there) is patched to 0, judged against the
+    /// project as the commands before it left it. `batch` comes back with
+    /// the patches as they ran. The coordinator commits this way and
+    /// journals what comes back, and a dry run does the same, so every
+    /// Tandem replays the journal the same way. `updateMarker` itself takes
+    /// a patch as it is, so older journals replay as they were made.
+    @discardableResult
+    public static func applyKeepingMarkersOnTheTimeline(_ batch: inout EditBatch, to project: inout Project, context: inout EditContext) throws -> [ValidationIssue] {
+        try apply(&batch, to: &project, context: &context, adjusting: keepingMarkerOnTheTimeline)
+    }
+
+    private static func apply(_ batch: inout EditBatch, to project: inout Project, context: inout EditContext, adjusting: ((EditCommand, Project) -> EditCommand)?) throws -> [ValidationIssue] {
         var working = project
         var pending = context
         pending.defersPrivacyCoverage = true
@@ -16,7 +35,13 @@ public enum Editing {
         // and each batch looks at the disk afresh.
         let files = RedactionSafety.FileLookups()
         pending.privacyFiles = files
-        for (index, command) in batch.commands.enumerated() {
+        var ran = batch
+        for (index, submitted) in batch.commands.enumerated() {
+            var command = submitted
+            if let adjusting {
+                command = adjusting(submitted, working)
+                ran.commands[index] = command
+            }
             do { try apply(command, to: &working, context: &pending) }
             catch let error as EditError where batch.commands.count > 1 {
                 throw EditError.invalid("command \(index + 1) of \(batch.commands.count): \(error.description)")
@@ -30,6 +55,7 @@ public enum Editing {
         pending.privacyFiles = context.privacyFiles
         project = working
         context = pending
+        batch = ran
         return issues
     }
 
@@ -1955,47 +1981,17 @@ public enum Editing {
         context.createdIDs.append(marker.id)
     }
 
-    /// `batch` with each `updateMarker` patch keeping its marker on the
-    /// timeline, as `addMarker` would have it: a time or length the patch
-    /// would leave below 0 (an agent's -0.00002 from rounding, or a marker
-    /// an older Tandem left there) is patched to 0. The coordinator does
-    /// this before it applies and journals a batch, and a dry run does the
-    /// same, so the journal holds each patch as it ran and every Tandem
-    /// replays it the same way. `updateMarker` itself takes a patch as it
-    /// is, so older journals replay as they were made.
-    public static func keepingMarkersOnTheTimeline(_ batch: EditBatch, in project: Project) -> EditBatch {
-        guard batch.commands.contains(where: { if case .updateMarker = $0 { return true } else { return false } }) else { return batch }
-        // Each marker's time and length as the batch goes, so a patch is
-        // judged against what the commands before it left.
-        var markers = Dictionary(project.markers.map { ($0.id, (time: $0.time.seconds, duration: $0.duration.seconds)) }, uniquingKeysWith: { first, _ in first })
-        func kept(_ markerID: String, _ patch: JSONValue) -> JSONValue {
-            guard case .object(var fields) = patch else { return patch }
-            var marker = markers[markerID]
-            for key in ["time", "duration"] {
-                let current = key == "time" ? marker?.time : marker?.duration
-                switch fields[key] {
-                case .number(let value)? where value < 0: fields[key] = .number(0)
-                case nil where current.map({ $0 < 0 }) == true: fields[key] = .number(0)
-                default: break
-                }
-                if case .number(let value)? = fields[key] {
-                    if key == "time" { marker?.time = value } else { marker?.duration = value }
-                }
-            }
-            markers[markerID] = marker
-            return .object(fields)
-        }
-        var result = batch
-        result.commands = batch.commands.map { command in
-            switch command {
-            case .updateMarker(let markerID, let patch): return .updateMarker(markerID: markerID, patch: kept(markerID, patch))
-            case .addMarker(let marker): markers[marker.id] = (marker.time.seconds, marker.duration.seconds)
-            case .removeMarker(let markerID): markers[markerID] = nil
+    static func keepingMarkerOnTheTimeline(_ command: EditCommand, in project: Project) -> EditCommand {
+        guard case .updateMarker(let markerID, .object(var fields)) = command else { return command }
+        let marker = project.markers.first { $0.id == markerID }
+        for (key, current) in [("time", marker?.time), ("duration", marker?.duration)] {
+            switch fields[key] {
+            case .number(let value)? where value < 0: fields[key] = .number(0)
+            case nil where current.map({ $0 < .zero }) == true: fields[key] = .number(0)
             default: break
             }
-            return command
         }
-        return result
+        return .updateMarker(markerID: markerID, patch: .object(fields))
     }
 
     static func updateMarker(_ p: inout Project, _ markerID: String, _ patch: JSONValue) throws {

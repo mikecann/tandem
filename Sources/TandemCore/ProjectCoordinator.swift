@@ -134,9 +134,8 @@ public final class ProjectCoordinator: @unchecked Sendable {
 
     @discardableResult
     public func apply(_ submitted: EditBatch) throws -> CommitResult {
-        let measured = measuring(submitted)
+        var batch = measuring(submitted)
         return try queue.sync {
-            let batch = Editing.keepingMarkersOnTheTimeline(measured, in: _project)
             if let key = batch.idempotencyKey, let previous = idempotencyResults[key] {
                 return previous
             }
@@ -145,7 +144,8 @@ public final class ProjectCoordinator: @unchecked Sendable {
             }
             var working = _project
             var context = EditContext(seed: makeSeed(), sourceFolder: sourceFolder?.url)
-            let issues = try Editing.apply(batch, to: &working, context: &context)
+            // The journal holds the batch as it ran.
+            let issues = try Editing.applyKeepingMarkersOnTheTimeline(&batch, to: &working, context: &context)
             let before = _project
             let beforeWarnings = projectWarnings ?? ProjectValidator.warningKeys(ProjectValidator.validate(before))
             // `issues` are the validation of `working`, now the project.
