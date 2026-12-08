@@ -24,7 +24,10 @@ final class TestMedia {
 
     /// A movie at 30 fps, H.264 unless `codec` says otherwise. `draw` paints
     /// each frame (y down); `sound` gives the sample (both channels) at each
-    /// sample index, or nil for no audio.
+    /// sample index, or nil for no audio. `ntsc` runs it at `fps` x 1000/1001
+    /// (29.97 for 30). `partFrame` ends the file at exactly `seconds`, part
+    /// way through its last frame when that isn't on a frame, as a camera
+    /// file can (the Sammy cam's last frame was 14 ms long).
     @discardableResult
     func movie(
         _ name: String,
@@ -35,6 +38,8 @@ final class TestMedia {
         codec: AVVideoCodecType = .h264,
         hlg: Bool = false,
         tenBit: Bool = true,
+        ntsc: Bool = false,
+        partFrame: Bool = false,
         attempt: Int = 1,
         draw: @escaping (Int, CGContext) -> Void,
         sound: ((Int) -> Float)? = nil
@@ -61,7 +66,10 @@ final class TestMedia {
             ]
         ])
         video.expectsMediaDataInRealTime = false
-        if offset != .zero {
+        if ntsc || partFrame {
+            video.mediaTimeScale = ntsc ? fps * 1000 : 60_000
+            writer.movieTimeScale = 60_000
+        } else if offset != .zero {
             video.mediaTimeScale = 60_000
             writer.movieTimeScale = 60_000
         } else if fps > 600 {
@@ -92,7 +100,10 @@ final class TestMedia {
         XCTAssertTrue(writer.startWriting(), "\(writer.error as Any)")
         writer.startSession(atSourceTime: .zero)
 
-        let frames = Int((seconds * Double(fps)).rounded())
+        // One frame's duration, as a CMTime the presentation times are
+        // multiples of.
+        let step = ntsc ? CMTime(value: 1001, timescale: fps * 1000) : CMTime(value: 1, timescale: fps)
+        let frames = partFrame || ntsc ? Int((seconds / step.seconds - 1e-9).rounded(.up)) : Int((seconds * Double(fps)).rounded())
         let totalSamples = Int(seconds * 48_000)
         let format = try AudioBuffers.formatDescription()
         final class Progress: @unchecked Sendable {
@@ -143,7 +154,7 @@ final class TestMedia {
                     CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, hlg ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
                     CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, hlg ? kCVImageBufferTransferFunction_ITU_R_2100_HLG : kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
                     CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, hlg ? kCVImageBufferYCbCrMatrix_ITU_R_2020 : kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
-                    let time = CMTime(value: CMTimeValue(progress.frame), timescale: fps)
+                    let time = CMTimeMultiply(step, multiplier: Int32(progress.frame))
                     adaptor.append(buffer, withPresentationTime: offset == .zero ? time : CMTimeAdd(time, offset.cmTime))
                     progress.frame += 1
                 }
@@ -176,14 +187,14 @@ final class TestMedia {
             DispatchQueue.global().async { done.resume(returning: group.wait(timeout: .now() + 60) == .success) }
         }
         guard written else { throw MediaError.failed("writing \(name) stalled") }
-        let end = CMTime(value: CMTimeValue(frames), timescale: fps)
+        let end = partFrame ? CMTime(seconds: seconds, preferredTimescale: 60_000) : CMTimeMultiply(step, multiplier: Int32(frames))
         writer.endSession(atSourceTime: offset == .zero ? end : CMTimeAdd(end, offset.cmTime))
         try await writer.finishWriting(within: 60)
         // The 10-bit HEVC encoder fails now and then (-12902) on a busy
         // machine; another go writes it.
         if hlg, writer.status != .completed, attempt < 3 {
             try? FileManager.default.removeItem(at: url)
-            return try await movie(name, seconds: seconds, size: size, fps: fps, offset: offset, codec: codec, hlg: hlg, tenBit: tenBit, attempt: attempt + 1, draw: draw, sound: sound)
+            return try await movie(name, seconds: seconds, size: size, fps: fps, offset: offset, codec: codec, hlg: hlg, tenBit: tenBit, ntsc: ntsc, partFrame: partFrame, attempt: attempt + 1, draw: draw, sound: sound)
         }
         XCTAssertEqual(writer.status, .completed, "\(writer.error as Any)")
         return url

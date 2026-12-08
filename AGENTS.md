@@ -36,6 +36,16 @@ this repo root. It requires macOS 15 or newer and Xcode 26 or newer with Swift 6
 - The privacy audit's longest render tests call `skipSlowPrivacyRenderOnCI()` the
   same way, with `TANDEM_PRIVACY_RENDER_TESTS=1`: they export whole films and
   take about half an hour on a shared runner. Run them on tinker-desk.
+- `PlaybackCheckTests` draws random small timelines (ends off a frame,
+  runs of one-frame freezes, HLG next to SDR, speed changes, transitions at
+  the end, 29.97 next to 30 and 60 fps) through the player, stills, export
+  and both check readers, and fails when they disagree. It runs six seeds
+  by default (about 2 minutes on tinker-desk; two on CI); `TANDEM_PLAYBACK_SEEDS=50` runs a
+  deep one and `TANDEM_PLAYBACK_SEED=<n>` replays a seed it printed. Seeds
+  failing for bugs not fixed yet are in its `knownFailures`; take one out
+  with its fix. When a render path changes, run a deep one on tinker-desk. `tests/nightly-playback.sh
+  --install` runs it and `TimelinePropertyTests` with many seeds there each
+  night, into `~/.cache/tandem-nightly/nights/<date>/summary.txt`.
 - Preserve the bundle IDs and stable ad-hoc signing requirement in
   `build-app.sh`, so rebuilds retain macOS privacy permissions.
 - `setup_mac.sh` builds the release app. `install.sh` links the `tandem`
