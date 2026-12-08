@@ -50,7 +50,10 @@ case "${1:-}" in
 </plist>
 PLIST
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$plist"
+    if ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
+      echo "launchctl couldn't load $plist, so nothing will run at night." >&2
+      exit 1
+    fi
     echo "Installed $label: nightly at 01:00, results in $base/nights."
     exit 0 ;;
   --uninstall)
@@ -70,7 +73,9 @@ if [ -z "${TANDEM_NIGHTLY_LOCKED:-}" ]; then
   TANDEM_NIGHTLY_LOCKED=1 exec /usr/bin/lockf -t 0 "$base/.running" /bin/bash "$0" run
 fi
 
-night="$(date +%F)"
+# A folder per run, so running one by hand on the same day as a nightly
+# doesn't write over the night's results.
+night="$(date +%F-%H%M)"
 out="$base/nights/$night"
 mkdir -p "$out"
 summary="$out/summary.txt"
@@ -84,10 +89,19 @@ property_seeds="${TANDEM_NIGHTLY_PROPERTY_SEEDS:-5000}"
 day=$(( $(date +%s) / 86400 ))
 commit="$(git -C "$root" log -1 --format='%h %s' 2>/dev/null | cut -c1-80)"
 
-# <seconds> <command...>: the command, stopped after that long (macOS has
-# no timeout), so a stalled test can't hold the host all day. heavy stops
-# the command's whole process group when it's stopped.
-limited() { perl -e 'alarm shift; exec { $ARGV[0] } @ARGV or exit 127' "$@"; }
+# <seconds> <command...>: the command in its own process group, stopped
+# (the whole group, test runners included) after that long, exiting 142.
+# macOS has no timeout. It runs inside heavy, so time spent queued behind
+# other builds doesn't count against the suite.
+limit_script='
+  my $seconds = shift;
+  my $pid = fork() // exit 127;
+  if ($pid == 0) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127 }
+  $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 10; kill "KILL", -$pid; exit 142 };
+  alarm $seconds;
+  waitpid($pid, 0);
+  exit($? >> 8);
+'
 
 # <name> <hours> <env...>: runs one filter of swift test with those
 # settings into <name>.log, and adds a line to the summary.
@@ -96,7 +110,7 @@ suite() {
   local log="$out/$name.log" started rc=0
   started=$(date +%s)
   say "$name: $*"
-  (cd "$root" && limited $(( hours * 3600 )) "$HOME/.local/bin/heavy" env "$@" swift test --filter "$name") >"$log" 2>&1 || rc=$?
+  (cd "$root" && "$HOME/.local/bin/heavy" perl -e "$limit_script" $(( hours * 3600 )) env "$@" swift test --filter "$name") >"$log" 2>&1 || rc=$?
   local minutes=$(( ($(date +%s) - started) / 60 ))
   local result=passed
   [ "$rc" = 0 ] || result="FAILED (exit $rc)"
