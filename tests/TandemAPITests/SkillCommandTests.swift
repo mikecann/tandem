@@ -46,8 +46,20 @@ final class SkillCommandTests: XCTestCase {
     static func commandLines(in text: String, file: String) -> [Taught] {
         var found: [Taught] = []
         var inBlock = false
+        // Prose between code blocks, one paragraph at a time, so an inline
+        // command that wraps onto the next line is read whole.
+        var paragraph: [String] = []
+        var paragraphLine = 0
+        func readParagraph() {
+            let joined = paragraph.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+            for span in codeSpans(in: joined) where span.hasPrefix("tandem ") {
+                found.append(Taught(file: file, line: paragraphLine, text: span))
+            }
+            paragraph = []
+        }
         for (index, line) in text.components(separatedBy: "\n").enumerated() {
             if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                readParagraph()
                 inBlock.toggle()
                 continue
             }
@@ -55,17 +67,19 @@ final class SkillCommandTests: XCTestCase {
                 for start in commandStarts(in: line) {
                     found.append(Taught(file: file, line: index + 1, text: String(line[start...])))
                 }
+            } else if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                readParagraph()
             } else {
-                for span in codeSpans(in: line) where span.hasPrefix("tandem ") {
-                    found.append(Taught(file: file, line: index + 1, text: span))
-                }
+                if paragraph.isEmpty { paragraphLine = index + 1 }
+                paragraph.append(line)
             }
         }
+        readParagraph()
         return found
     }
 
-    static func codeSpans(in line: String) -> [String] {
-        let parts = line.components(separatedBy: "`")
+    static func codeSpans(in text: String) -> [String] {
+        let parts = text.components(separatedBy: "`")
         return stride(from: 1, to: parts.count - 1, by: 2).map { parts[$0] }
     }
 
@@ -176,10 +190,21 @@ final class SkillCommandTests: XCTestCase {
         }
         // A subcommand written as a list of choices (`segments
         // list|save|insert`) or left open (`assets ...`): check each.
-        if name == "assets", parsed.positionals.isEmpty, taught.text.contains("...") { return nil }
+        // A subcommand left open (`assets ...`, `segments <name>`) can take
+        // any subcommand's options, but only those.
+        let subcommandOptions: [String: Set<String>] = ["assets": AssetsCommand.options.values.reduce([], { $0.union($1) }), "segments": SegmentsCommand.options.values.reduce([], { $0.union($1) })]
+        if let any = subcommandOptions[name], parsed.positionals.first.map({ $0.hasPrefix("<") }) ?? taught.text.contains("...") {
+            do {
+                try parsed.check(allowed: any, command: name)
+                return nil
+            } catch let error as UsageError {
+                return error.message
+            } catch {
+                return "\(error)"
+            }
+        }
         var choices = [parsed]
-        if let first = parsed.positionals.first, ["assets", "segments"].contains(name) {
-            if first.hasPrefix("<") || first.isEmpty { return nil }
+        if let first = parsed.positionals.first, subcommandOptions[name] != nil {
             if first.contains("|") {
                 choices = first.split(separator: "|").map { choice in
                     var one = parsed
@@ -242,13 +267,17 @@ final class SkillCommandTests: XCTestCase {
         XCTAssertNil(problem("tandem segments list\\|save\\|insert"))
         XCTAssertNil(problem("tandem cut \"<phrase>\"... [--at]... [--range]... [--apply]"))
         XCTAssertNotNil(problem("tandem segments list|save|delete"), "one choice of a list that doesn't exist")
+        XCTAssertNil(problem("tandem assets <subcommand> --kind sfx"))
+        XCTAssertNotNil(problem("tandem assets <subcommand> --bogus"), "an option no subcommand takes")
+        XCTAssertNotNil(problem("tandem assets ... --bogus"), "an option no subcommand takes")
 
-        let block = "```bash\nfor t in 1 2; do tandem frame $t -o f$t.png; done\ncd ~/dev/me/tandem && tandem status\nTANDEM_AUTHOR=codex tandem undo\n  00:42.500  Listen to it with tandem clip.  On: clip_voc2\n```\nRun `tandem wait transcript` first."
+        let block = "```bash\nfor t in 1 2; do tandem frame $t -o f$t.png; done\ncd ~/dev/me/tandem && tandem status\nTANDEM_AUTHOR=codex tandem undo\n  00:42.500  Listen to it with tandem clip.  On: clip_voc2\n```\nRun `tandem wait transcript` first.\nThen `tandem check\n--changed` wraps."
         XCTAssertEqual(Self.commandLines(in: block, file: "x").map(\.text), [
             "tandem frame $t -o f$t.png; done",
             "tandem status",
             "tandem undo",
-            "tandem wait transcript"
+            "tandem wait transcript",
+            "tandem check --changed"
         ])
     }
 }
