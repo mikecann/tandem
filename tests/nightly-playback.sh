@@ -5,7 +5,8 @@
 # property tests (TimelinePropertyTests: random edit sequences through the
 # coordinator). CI runs a few seeds of each; this runs hundreds of the
 # first and thousands of the second, new seeds each night, and leaves what
-# it found in nights/<date>/summary.txt.
+# it found in nights/<date>-<time>/summary.txt
+# (nights/latest is the newest).
 #
 #   tests/nightly-playback.sh --install     on Tinker Desk: clones main and adds a LaunchAgent for 01:00
 #   tests/nightly-playback.sh --uninstall   takes the LaunchAgent, the clone and the nights away
@@ -98,9 +99,15 @@ limit_script='
   my $pid = fork() // exit 127;
   if ($pid == 0) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127 }
   $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 10; kill "KILL", -$pid; exit 142 };
+  # When heavy (or anyone) stops this wrapper, stop the test group too,
+  # since it has a group of its own that heavy would otherwise miss.
+  for my $signal (qw(TERM INT HUP)) {
+    $SIG{$signal} = sub { kill $signal, -$pid; sleep 10; kill "KILL", -$pid; exit 128 + 15 };
+  }
   alarm $seconds;
   waitpid($pid, 0);
-  exit($? >> 8);
+  # A test run killed by a signal fails, as it would in the shell.
+  exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 '
 
 # <name> <hours> <env...>: runs one filter of swift test with those

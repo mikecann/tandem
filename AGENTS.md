@@ -45,7 +45,7 @@ this repo root. It requires macOS 15 or newer and Xcode 26 or newer with Swift 6
   failing for bugs not fixed yet are in its `knownFailures`; take one out
   with its fix. When a render path changes, run a deep one on tinker-desk. `tests/nightly-playback.sh
   --install` runs it and `TimelinePropertyTests` with many seeds there each
-  night, into `~/.cache/tandem-nightly/nights/<date>/summary.txt`.
+  night, into `~/.cache/tandem-nightly/nights/<date>-<time>/summary.txt` (`nights/latest` is the newest).
 - Preserve the bundle IDs and stable ad-hoc signing requirement in
   `build-app.sh`, so rebuilds retain macOS privacy permissions.
 - `setup_mac.sh` builds the release app. `install.sh` links the `tandem`
