@@ -19,13 +19,20 @@ struct SegmentsCommand {
         "insert": ["at", "value", "mode", "label"]
     ]
 
-    func run(_ args: Arguments, author: String, project: () throws -> URL) async throws -> Int32 {
+    /// Checks the subcommand (list when there's none) exists and takes the
+    /// options given, and returns its name.
+    static func checkOptions(_ args: Arguments) throws -> String {
         let name = args.positionals.first ?? "list"
-        guard let allowed = Self.options[name] else {
-            let hint = Arguments.closest(name, in: Self.subcommands).map { " Did you mean `tandem segments \($0)`?" } ?? ""
-            throw UsageError(message: "`tandem segments` can do \(Self.subcommands.joined(separator: ", ")), not \(name).\(hint)")
+        guard let allowed = options[name] else {
+            let hint = Arguments.closest(name, in: subcommands).map { " Did you mean `tandem segments \($0)`?" } ?? ""
+            throw UsageError(message: "`tandem segments` can do \(subcommands.joined(separator: ", ")), not \(name).\(hint)")
         }
         try args.check(allowed: allowed, command: "segments \(name)")
+        return name
+    }
+
+    func run(_ args: Arguments, author: String, project: () throws -> URL) async throws -> Int32 {
+        let name = try Self.checkOptions(args)
         let json = args.has("json")
         let assets = try AssetService.standard(environment: environment)
         switch name {

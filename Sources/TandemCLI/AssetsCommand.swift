@@ -24,15 +24,22 @@ struct AssetsCommand {
         "install-starter": []
     ]
 
-    func run(_ args: Arguments, author: String, project: () throws -> URL) async throws -> Int32 {
+    /// Checks the subcommand exists and takes the options given, and
+    /// returns its name.
+    static func checkOptions(_ args: Arguments) throws -> String {
         guard let name = args.positionals.first else {
-            throw UsageError(message: "`tandem assets` needs one of \(Self.subcommands.joined(separator: ", ")), like tandem assets search \"whoosh\" --kind sfx.")
+            throw UsageError(message: "`tandem assets` needs one of \(subcommands.joined(separator: ", ")), like tandem assets search \"whoosh\" --kind sfx.")
         }
-        guard let allowed = Self.options[name] else {
-            let hint = Arguments.closest(name, in: Self.subcommands).map { " Did you mean `tandem assets \($0)`?" } ?? ""
-            throw UsageError(message: "`tandem assets` can do \(Self.subcommands.joined(separator: ", ")), not \(name).\(hint)")
+        guard let allowed = options[name] else {
+            let hint = Arguments.closest(name, in: subcommands).map { " Did you mean `tandem assets \($0)`?" } ?? ""
+            throw UsageError(message: "`tandem assets` can do \(subcommands.joined(separator: ", ")), not \(name).\(hint)")
         }
         try args.check(allowed: allowed, command: "assets \(name)")
+        return name
+    }
+
+    func run(_ args: Arguments, author: String, project: () throws -> URL) async throws -> Int32 {
+        let name = try Self.checkOptions(args)
         let json = args.has("json")
         let assets = try AssetService.standard(environment: environment)
         switch name {

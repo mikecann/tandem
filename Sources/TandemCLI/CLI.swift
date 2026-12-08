@@ -20,6 +20,23 @@ struct CLI {
         self.environment = environment
     }
 
+    /// What a command line is checked for before anything runs: the
+    /// command exists and takes every option given (for assets and
+    /// segments, the subcommand's own). The tandem skill and the agent guide
+    /// are run through this too (SkillCommandTests), so a `tandem` line
+    /// they teach can't name a command or option that's gone.
+    static func checkUsage(_ parsed: Arguments) throws {
+        guard let name = parsed.command, let command = Help.command(name) else {
+            throw UsageError(message: "There's no `\(parsed.command ?? "")` command.")
+        }
+        try parsed.check(allowed: command.options, command: name)
+        switch name {
+        case "assets": _ = try AssetsCommand.checkOptions(parsed)
+        case "segments": _ = try SegmentsCommand.checkOptions(parsed)
+        default: break
+        }
+    }
+
     func run() async -> Int32 {
         let parsed: Arguments
         do {
@@ -64,7 +81,7 @@ struct CLI {
             return 0
         }
         do {
-            try parsed.check(allowed: command.options, command: name)
+            try Self.checkUsage(parsed)
             return try await execute(name, parsed)
         } catch let error as UsageError {
             return usage(error.message, command: command)

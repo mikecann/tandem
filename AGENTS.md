@@ -63,7 +63,9 @@ this repo root. It requires macOS 15 or newer and Xcode 26 or newer with Swift 6
   `cd sdk && bun run typecheck`.
 - `skills/tandem/SKILL.md` is the short skill that teaches agents to edit
   with Tandem; it points at `docs/AGENTS.md`. Keep its rules and the
-  commands it names current too. On Mike's Mac it's linked into
+  commands it names current too: SkillCommandTests runs every `tandem`
+  command line in it, the README and the agent guide through the CLI's
+  usage check, so a removed or renamed command or option fails there. On Mike's Mac it's linked into
   `~/.agents/skills` (Codex) and `~/.claude/skills` (Claude Code).
 - The asset library records licences and credits. Preserve that metadata
   through imports, project use and archives.
