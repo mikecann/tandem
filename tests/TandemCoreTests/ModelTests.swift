@@ -10,6 +10,33 @@ final class TimeTests: XCTestCase {
         }
     }
 
+    /// NTSC frames fall between samples, so they're saved to ten decimals
+    /// and read back exactly; times on samples are saved as they always were.
+    func testNTSCFramesRoundTripExactly() throws {
+        for rate in [FrameRate(30000, 1001), FrameRate(60000, 1001)] {
+            for frames in Int64(0)...600 {
+                for time in [Time.frames(frames, at: rate), Time.frames(frames, at: rate) + Time(flicks: Time.flicksPerSample48k), Time.frames(frames * 9_000, at: rate)] {
+                    let data = try JSONEncoder().encode(time)
+                    XCTAssertEqual(try JSONDecoder().decode(Time.self, from: data), time, "\(frames) frames at \(rate.numerator)/\(rate.denominator)")
+                    XCTAssertEqual(Time(checkedSeconds: time.writtenSeconds), time, "an agent copying it back")
+                }
+            }
+        }
+        XCTAssertEqual(String(decoding: try JSONEncoder().encode(Time(seconds: 12.345678)), as: UTF8.self), "12.345678")
+        XCTAssertEqual(String(decoding: try JSONEncoder().encode(Time.frames(1, at: FrameRate(30000, 1001))), as: UTF8.self), "0.0333666667")
+        // Six decimals, as older files and agents write times: on the
+        // nearest sample, unless it's an NTSC frame, which older files
+        // rounded to the microsecond.
+        XCTAssertEqual(try JSONDecoder().decode(Time.self, from: Data("12.345678".utf8)), Time(seconds: 12.345678))
+        XCTAssertEqual(try JSONDecoder().decode(Time.self, from: Data("83.5".utf8)), Time(seconds: 83.5))
+        for frames in Int64(1)...3_000 {
+            let frame = Time.frames(frames, at: FrameRate(60000, 1001))
+            let old = (frame.seconds * 1_000_000).rounded() / 1_000_000
+            XCTAssertEqual(try JSONDecoder().decode(Time.self, from: Data("\(old)".utf8)), frame, "frame \(frames)")
+        }
+        XCTAssertEqual(try JSONDecoder().decode(Time.self, from: Data("0.000021".utf8)), Time(flicks: Time.flicksPerSample48k))
+    }
+
     func testFramesAreExact() {
         XCTAssertEqual(Time.frames(30, at: .fps30), Time(seconds: 1))
         XCTAssertEqual(Time.frames(25, at: .fps25), Time(seconds: 1))

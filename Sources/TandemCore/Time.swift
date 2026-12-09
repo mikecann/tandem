@@ -103,7 +103,9 @@ public struct Time: Hashable, Comparable, Sendable {
     /// not a number, or beyond `largestRequestedSeconds`.
     public init?(checkedSeconds seconds: Double) {
         guard seconds.isFinite, abs(seconds) <= Time.largestRequestedSeconds else { return nil }
-        self.init(seconds: seconds)
+        // Read the way a saved time is, so a time copied from a project
+        // (a 29.97 fps cut, to ten decimals) lands where it was.
+        self.init(flicks: Time.readFlicks(seconds: seconds))
     }
 
     static func snapToSampleGrid(seconds: Double) -> Int64 {
@@ -128,15 +130,55 @@ extension Time: Codable {
         guard seconds.isFinite, !request || abs(seconds) <= Time.largestRequestedSeconds else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "\(seconds) isn't a time Tandem can use. Give seconds, like 83.5.")
         }
-        self.init(seconds: seconds)
+        self.init(flicks: Time.readFlicks(seconds: seconds))
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        // Six decimals is 1 µs, well inside half a 48 kHz sample (10.4 µs),
-        // so decoding always lands back on the same sample.
-        let rounded = (seconds * 1_000_000).rounded() / 1_000_000
-        try container.encode(rounded)
+        try container.encode(writtenSeconds)
+    }
+
+    /// The seconds a time is saved as. A time on the 48 kHz sample grid is
+    /// written to six decimals (1 µs, well inside half a sample), as it
+    /// always has been, so whole-rate projects' files read the same. Any
+    /// other time, such as a 29.97 or 59.94 fps frame, which falls between
+    /// samples, is written to ten decimals, enough to read back its exact
+    /// flick: rounding both to samples left clips cut on those frames a
+    /// sample apart after reopening, and under a transition that refused
+    /// every edit ("joins clips that don't meet").
+    var writtenSeconds: Double {
+        // Past about ten days a Double can't hold ten decimals; nothing
+        // real is that long, and it's written as it always was.
+        let exact = flicks % Time.flicksPerSample48k != 0 && abs(seconds) < 900_000
+        let places: Double = exact ? 10_000_000_000 : 1_000_000
+        return (seconds * places).rounded() / places
+    }
+
+    /// Reads saved seconds back.
+    /// - Within half a microsecond of a sample, it's that sample: what six
+    ///   decimals wrote for a time on the grid, and what an agent types (83.5).
+    /// - Written to more than six decimals, it's its own flick: an off-grid
+    ///   time `writtenSeconds` saved exactly, or one an agent copied from it.
+    /// - Six decimals within half a microsecond of a 59.94 fps frame (which
+    ///   takes in every 29.97 one) is that frame: how files and journals
+    ///   from before exact times hold NTSC cuts, so they open with their
+    ///   clips meeting again.
+    /// - Anything else is the nearest sample, as it always was.
+    /// NTSC frames are never that close to a sample they aren't on: they
+    /// fall a multiple of a fifth of a sample (4.2 µs) from the grid.
+    /// Older Tandem builds read every time on the nearest sample.
+    static func readFlicks(seconds: Double) -> Int64 {
+        let sample = snapToSampleGrid(seconds: seconds)
+        let limit = Double(largest.flicks)
+        let exact = min(max((seconds * Double(flicksPerSecond)).rounded(), -limit), limit)
+        // Half a microsecond is 352.8 flicks.
+        let halfMicrosecond = 353.0
+        guard abs(exact - Double(sample)) > halfMicrosecond else { return sample }
+        let micros = seconds * 1_000_000
+        guard abs(micros - micros.rounded()) < 0.001 else { return Int64(exact) }
+        let perFrame = Double(FrameRate(60000, 1001).flicksPerFrame)
+        let frame = (exact / perFrame).rounded() * perFrame
+        return abs(exact - frame) <= halfMicrosecond ? Int64(frame) : sample
     }
 }
 
