@@ -392,6 +392,14 @@ extension TandemService {
         let renderer = self.renderer
         let scans = request.quick != true && !ranges.isEmpty
         let toCheck = ranges
+        // The pictures run on past the last clip while a transition's tail
+        // plays (an export has those frames, and the privacy check reads
+        // them), so a stretch reaching the end is scanned to where the
+        // render's frames end.
+        let framesEnd = FrameRenderer.framesEnd(of: project)
+        let pictureRanges = ranges.map { range in
+            range.end >= project.duration && framesEnd > range.end ? TimeRange(start: range.start, end: framesEnd) : range
+        }
         let why = note
         let (speech, untranscribed) = Self.checkSpeech(project, analysis: analysis)
         var warnings: [String] = []
@@ -447,7 +455,7 @@ extension TandemService {
                     // done first and adds little to the wait.
                     // Each from the cache where nothing in a piece has
                     // changed since the last check (`CheckCache`).
-                    async let composite = cache.scan(project: project, analysis: analysis, ranges: toCheck, width: width, scanlines: false) { ranges in
+                    async let composite = cache.scan(project: project, analysis: analysis, ranges: pictureRanges, width: width, scanlines: false) { ranges in
                         try await renderer.scan(context: context, ranges: ranges, width: width, scanlines: false)
                     }
                     if let screenScan {

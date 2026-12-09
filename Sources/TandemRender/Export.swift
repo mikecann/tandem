@@ -231,14 +231,7 @@ final class ExportPipeline: @unchecked Sendable {
 
     func exportRange(_ duration: Time) -> TimeRange {
         guard let range = preset.range else { return TimeRange(start: .zero, duration: duration) }
-        // From the start of the frame it starts in. Read from between two
-        // of the project's frames, every frame of the export falls between
-        // them too, where a clip at another speed can show a frame of its
-        // file that no frame of the project does, and so one the privacy
-        // check (reading the project's frames) never read.
-        let rate = context.project.settings.frameRate
-        let onFrame = Time.frames(max(range.start, .zero).frameIndex(at: rate), at: rate)
-        let start = min(onFrame, duration)
+        let start = min(max(range.start, .zero), duration)
         return TimeRange(start: start, end: min(max(range.end, start), duration))
     }
 
@@ -378,6 +371,28 @@ final class ExportPipeline: @unchecked Sendable {
         return time
     }
 
+    /// Which pictures an export reads and writes, so every one is a picture
+    /// the privacy check and the check read too: theirs are the project's
+    /// frames, drawn at their start times, up to `RenderPlanner.framesEnd`.
+    /// `read`: reading starts on a project frame at or before `start`
+    /// (`readStart` can back it up to anywhere), as a reader's frames step
+    /// on from its start; read from between two frames, a clip at another
+    /// speed showed frames of its file no project frame does. The frame
+    /// showing at the range's start goes in at the start, and the sound
+    /// starts exactly there. `cutoff`: no frame from here on goes in the
+    /// file. The privacy check reads frames starting before
+    /// `framesEnd(duration)`; the file, timed from the range's start in
+    /// 600ths of a second, keeps those starting before
+    /// `start + framesEnd(range.duration)`. A ranged export can round
+    /// differently from the timeline's own clock (29.97 fps frame 30 at
+    /// 1.001 s, in a timeline ending at 1.0017 s, exported from 0.8008 s), so
+    /// the earlier of the two, and the frames past it aren't written.
+    static func pictureTimes(from start: Time, range: TimeRange, duration: Time, rate: FrameRate) -> (read: Time, cutoff: Time) {
+        let read = Time.frames(max(start, .zero).frameIndex(at: rate), at: rate)
+        let cutoff = min(RenderPlanner.framesEnd(of: duration), range.start + RenderPlanner.framesEnd(of: range.duration))
+        return (read, cutoff)
+    }
+
     /// Where the held frame showing at `time` on a track starts, if one is:
     /// a segment of about one source frame stretched longer, which is how
     /// `CompositionAssembler.insert` places freeze frames and media that
@@ -434,8 +449,14 @@ final class ExportPipeline: @unchecked Sendable {
         try throwIfCancelled()
         let reader = try AVAssetReader(asset: built.composition)
         // Reading may start a little early (see `readStart`); frames and
-        // sound before the range are dropped.
-        let readFrom = Self.readStart(range.start, composition: built.composition, instructions: built.videoComposition.instructions)
+        // sound before the range are dropped. It starts on one of the
+        // project's frames (`pictureTimes`).
+        let times = Self.pictureTimes(
+            from: Self.readStart(range.start, composition: built.composition, instructions: built.videoComposition.instructions),
+            range: range, duration: built.duration, rate: fps
+        )
+        let readFrom = times.read
+        let cutoff = times.cutoff.cmTime
         reader.timeRange = CMTimeRange(start: readFrom.cmTime, end: range.end.cmTime)
         let pictures = AVAssetReaderVideoCompositionOutput(videoTracks: videoTracks, videoSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -485,6 +506,9 @@ final class ExportPipeline: @unchecked Sendable {
             while !stop.isSet, !(self?.isCancelled ?? true), let sample = source.value.output.copyNextSampleBuffer() {
                 encoder.noteProgress()
                 let time = CMSampleBufferGetPresentationTimeStamp(sample)
+                // Frames from the cutoff on aren't in the file at all
+                // (`pictureTimes`).
+                if CMTimeCompare(time, cutoff) >= 0 { break }
                 guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
                 if CMTimeCompare(time, firstWanted) < 0 {
                     showing = pixels
@@ -496,7 +520,7 @@ final class ExportPipeline: @unchecked Sendable {
                 showing = nil
                 encoder.encode(pixels, at: time, duration: frameDuration)
             }
-            if let held = showing, !stop.isSet {
+            if let held = showing, !stop.isSet, CMTimeCompare(firstWanted, cutoff) < 0 {
                 encoder.encode(held, at: firstWanted, duration: frameDuration)
             }
             encoder.finish()

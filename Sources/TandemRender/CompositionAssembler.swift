@@ -222,8 +222,6 @@ enum CompositionAssembler {
         var matteSources: [String: SourceTrack] = [:]
         var pictureRecovery: [String: TimeRange] = [:]
         var matteRecovery: [String: TimeRange] = [:]
-        var picturePlacements: [String: [SpeedPlacement]] = [:]
-        var mattePlacements: [String: [SpeedPlacement]] = [:]
         for segment in plan.videoSegments.sorted(by: { $0.timeline.start < $1.timeline.start }) {
             guard let u = url(for: segment), let source = sources[u] else { continue }
             guard let assetTrack = source.video else {
@@ -249,17 +247,14 @@ enum CompositionAssembler {
                 let bad: (timeline: TimeRange, rest: PlannedSegment?)? = segment.freeze
                     ? (segment.timeline, nil)
                     : leading.flatMap { Self.undecodableStart(of: segment, in: $0) }
-                // On the track: the segment, or what's left of it past
-                // leading frames the compositor decodes itself.
-                let placed: PlannedSegment? = bad == nil ? segment : bad?.rest
-                var placement: SpeedPlacement?
-                if let placed {
-                    let lead = Self.speedLead(for: placed, timing: source.timing, frameDuration: frameDuration)
-                    try insert(placed, into: videoTracks[segment.track], from: assetTrack, available: source.videoRange,
-                               end: &videoEnds[segment.track], holdLastFrame: true, frameDuration: frameDuration, timing: source.timing, lead: lead)
-                    if placed.speed != 1, !placed.freeze, !source.timing.protectsEveryFrame {
-                        placement = SpeedPlacement(timeline: placed.timeline, sourceStart: placed.sourceStart, speed: placed.speed, lead: lead, timing: source.timing)
+                if let bad {
+                    if let rest = bad.rest {
+                        try insert(rest, into: videoTracks[segment.track], from: assetTrack, available: source.videoRange,
+                                   end: &videoEnds[segment.track], holdLastFrame: true, frameDuration: frameDuration, timing: source.timing)
                     }
+                } else {
+                    try insert(segment, into: videoTracks[segment.track], from: assetTrack, available: source.videoRange,
+                               end: &videoEnds[segment.track], holdLastFrame: true, frameDuration: frameDuration, timing: source.timing)
                 }
                 let direct = SourceTrack(url: u, asset: source.asset, track: assetTrack, timeRange: source.videoRange, leading: leading, alpha: segment.alpha, opaque: source.opaque)
                 if segment.role == .picture {
@@ -267,12 +262,10 @@ enum CompositionAssembler {
                     pictureSources[segment.clipID] = direct
                     pictureTimings[segment.clipID] = source.timing
                     pictureRecovery[segment.clipID] = bad?.timeline
-                    if let placement { picturePlacements[segment.clipID, default: []].append(placement) }
                 } else {
                     matteTransforms[segment.clipID] = source.preferredTransform
                     matteSources[segment.clipID] = direct
                     matteRecovery[segment.clipID] = bad?.timeline
-                    if let placement { mattePlacements[segment.clipID, default: []].append(placement) }
                 }
             } catch {
                 warnings.add("Couldn't place \(u.lastPathComponent) for clip \(segment.clipID): \(error)")
@@ -400,8 +393,6 @@ enum CompositionAssembler {
         for (id, source) in matteSources { sceneClips[id]?.matte = source }
         for (id, range) in pictureRecovery { sceneClips[id]?.pictureRecovery = range }
         for (id, range) in matteRecovery { sceneClips[id]?.matteRecovery = range }
-        for (id, placements) in picturePlacements { sceneClips[id]?.picturePlacements = placements }
-        for (id, placements) in mattePlacements { sceneClips[id]?.mattePlacements = placements }
         let canvas = context.renderSize
         let scene = RenderScene(
             canvas: canvas, frameDuration: frameDuration, format: context.format,
@@ -474,92 +465,6 @@ enum CompositionAssembler {
         return problems.found.isEmpty ? "it invalid" : problems.found.prefix(3).joined(separator: "; ")
     }
 
-    /// How far inside a file frame a frame of a picture at another speed
-    /// must land for an AVAssetReader to show that file frame. Reading a
-    /// scaled edit, it works out a file time between 10 and 100 µs short of
-    /// the real one (stills and the player don't), so a frame landing on a
-    /// file frame's start (at 1.5x, every other frame of a 30 fps file in a
-    /// 30 fps project) came out as the file frame before in exports and the
-    /// check. Twice the worst seen, and well under any real file frame.
-    static let speedMargin = Time(seconds: 0.0002)
-
-    /// How a picture segment at another speed was placed (`insert`): `lead`
-    /// later in its file than its clip says, so its frames land inside
-    /// their file frames. The compositor decodes the frames that still land
-    /// too near an edge itself (`landsInside`).
-    struct SpeedPlacement: Sendable {
-        var timeline: TimeRange
-        /// The file time at `timeline.start`, as the clip says, and the speed.
-        var sourceStart: Time
-        var speed: Double
-        var lead: Time
-        var timing: SourcePrivacyTiming
-
-        /// The file time the clip shows at `time` (`Clip.pictureTime`,
-        /// without holds, which the compositor draws anyway).
-        func source(at time: Time) -> Time {
-            sourceStart + (time - timeline.start).scaled(by: speed)
-        }
-
-        /// Whether the frame at `time` lands far enough inside the file
-        /// frame it should show for every path to show that one.
-        func landsInside(at time: Time) -> Bool {
-            CompositionAssembler.landsInside(source(at: time), lead: lead, timing: timing)
-        }
-    }
-
-    /// Whether file time `time`, placed `lead` later, is at least
-    /// `speedMargin` inside the file frame showing at `time`. Before the
-    /// file's first frame or in its last one it's that frame anyway (the
-    /// track holds them past the file's ends).
-    static func landsInside(_ time: Time, lead: Time, timing: SourcePrivacyTiming) -> Bool {
-        guard let (start, next) = timing.frame(at: time) else { return true }
-        let into = time - start
-        guard into >= .zero else { return true }
-        guard into + lead >= speedMargin else { return false }
-        guard let next else { return true }
-        return next - time - lead >= speedMargin
-    }
-
-    /// The lead for a picture segment at another speed: the smallest that
-    /// lands the most of its frames well inside the file frames they show.
-    /// No single lead does for every frame where the file's frames and the
-    /// project's don't line up (a 29.97 fps file at 1.5x in a 30 fps
-    /// project); the compositor decodes the rest itself.
-    static func speedLead(for segment: PlannedSegment, timing: SourcePrivacyTiming, frameDuration: Time) -> Time {
-        let speed = segment.speed > 0 ? segment.speed : 1
-        guard speed != 1, !segment.freeze, frameDuration > .zero, !timing.protectsEveryFrame else { return .zero }
-        // Each frame's leads that keep it inside, as an interval; the lead
-        // is the smallest point in the most of them.
-        var events: [(at: Time, change: Int)] = []
-        var index = (segment.timeline.start.flicks + frameDuration.flicks - 1).floorDivided(by: frameDuration.flicks)
-        while true {
-            let time = Time(flicks: index * frameDuration.flicks)
-            guard time < segment.timeline.end else { break }
-            index += 1
-            if segment.holds.contains(where: { $0.timeline.contains(time) }) { continue }
-            let source = segment.sourceStart + (time - segment.timeline.start).scaled(by: speed)
-            guard let (start, next) = timing.frame(at: source), source >= start else { continue }
-            let low = max(.zero, speedMargin - (source - start))
-            let high = next.map { $0 - source - speedMargin }
-            if let high, high < low { continue }
-            events.append((low, 1))
-            if let high { events.append((high, -1)) }
-        }
-        // Openings before closings at the same lead: the intervals are closed.
-        events.sort { $0.at != $1.at ? $0.at < $1.at : $0.change > $1.change }
-        var count = 0, best = 0
-        var lead = Time.zero
-        for event in events {
-            count += event.change
-            if count > best {
-                best = count
-                lead = event.at
-            }
-        }
-        return lead
-    }
-
     /// When a segment starts on leading frames AVFoundation can't decode
     /// from a seek: the stretch of timeline until their keyframe (the whole
     /// segment for a freeze frame), and the rest of the segment, starting
@@ -596,8 +501,7 @@ enum CompositionAssembler {
         end trackEnd: inout Time,
         holdLastFrame: Bool,
         frameDuration: Time,
-        timing: SourcePrivacyTiming = .allFrames,
-        lead: Time = .zero
+        timing: SourcePrivacyTiming = .allFrames
     ) throws {
         let start = segment.timeline.start
         let end = segment.timeline.end
@@ -639,10 +543,6 @@ enum CompositionAssembler {
         let speed = segment.speed > 0 ? segment.speed : 1
         let wanted = speed == 1 ? end - start : (end - start).scaled(by: speed)
         var sourceStart = segment.sourceStart
-        // A picture at another speed goes on a little later in its file
-        // (`speedLead`), so each frame lands inside the file frame its clip
-        // says, not on its edge.
-        sourceStart += lead
         var position = start
         if sourceStart < first {
             // Asked for time before the file starts: video holds its first

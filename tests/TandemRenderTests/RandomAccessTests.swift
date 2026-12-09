@@ -154,6 +154,20 @@ final class RandomAccessTests: XCTestCase {
         }
     }
 
+    /// A held frame at the file's very start shows its first sample. Asked
+    /// for a millisecond earlier and clamped back up to the start, then
+    /// looking ahead the usual millisecond, it showed a later one from a
+    /// file with samples closer together than that.
+    func testAHeldFrameAtAFilesStartShowsItsFirstSample() async throws {
+        let media = try TestMedia()
+        let url = try await media.movie("fast.mov", seconds: 0.004, fps: 2000, draw: { TestMedia.drawIndex($0, $1) })
+        let asset = AVURLAsset(url: url)
+        let track = try await asset.loadTracks(withMediaType: .video)[0]
+        let source = SourceTrack(url: url, asset: asset, track: track, timeRange: try await track.load(.timeRange))
+        let pixels = try XCTUnwrap(FrameRecovery().still(source, containing: .zero))
+        XCTAssertEqual(TestMedia.readIndex(Bitmap(CIImage(cvPixelBuffer: pixels), size: CGSize(width: 320, height: 180)), in: whole), 0)
+    }
+
     func testAPausedPlayerShowsLeadingFrames() async throws {
         let media = try TestMedia()
         _ = try await openGOPMovie(media, name: "remuxed.mov", stripSyncGroup: true)

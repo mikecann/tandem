@@ -35,15 +35,6 @@ enum SourcePrivacyTiming: Sendable {
         return times[Self.index(at: request + delay, in: times)] - delay
     }
 
-    /// The start of the file frame showing at `time` (its first, before
-    /// it) and the next one's, nil for the last: where a picture at another
-    /// speed lands (`CompositionAssembler.speedLead`). Nil without a table.
-    func frame(at time: Time) -> (start: Time, next: Time?)? {
-        guard case .samples(let times) = self, !times.isEmpty else { return nil }
-        let index = Self.index(at: time, in: times)
-        return (times[index], index + 1 < times.count ? times[index + 1] : nil)
-    }
-
     /// One actual sample's presentation interval. An output frame (or even
     /// a millisecond) can contain several samples in a fast source file.
     func slice(at request: Time, within available: TimeRange) -> TimeRange? {

@@ -3,6 +3,7 @@ import XCTest
 @testable import TandemAPI
 @testable import TandemCore
 import TandemMedia
+import TandemRender
 
 /// `tandem check` through the service: what it checks, what it reports.
 final class CheckAPITests: XCTestCase {
@@ -142,6 +143,42 @@ final class CheckAPITests: XCTestCase {
         try h.apply(.moveClips(clipIDs: ["clip_brl1"], delta: t(1), includeLinked: false))
         _ = try await CheckRequest(from: t(0), to: t(40)).run(on: h.service, context: h.context)
         XCTAssertEqual(renderer.scans.all.dropFirst(2).filter { !$0.screen }.map(\.ranges), [[TimeRange(start: t(10), end: t(30))]])
+    }
+
+    /// A dissolve into a last clip shorter than half of it plays its
+    /// outgoing clip on past the last clip's end, and an export has those
+    /// frames. A check to the end reads them, as the privacy check does.
+    func testACheckToTheEndReadsATransitionsTailPastTheLastClip() async throws {
+        var project = APIFixture.project()
+        let broll = project.videoTracks.firstIndex { $0.id == "trk_broll" }!
+        project.videoTracks[broll].clips = [
+            Clip(id: "clip_brlA", name: "servers", content: .media(mediaID: "med_broll"), start: t(59), duration: t(0.9), sourceStart: t(1)),
+            Clip(id: "clip_brlB", name: "servers", content: .media(mediaID: "med_broll"), start: t(59.9), duration: t(0.1), sourceStart: t(5))
+        ]
+        project.videoTracks[broll].transitions = [Transition(id: "tr_tail", type: .dissolve, duration: t(0.6), fromClipID: "clip_brlA", toClipID: "clip_brlB")]
+        let renderer = FakeRenderer()
+        let h = try ServiceHarness(project: project, renderer: renderer)
+        defer { h.close() }
+        let end = FrameRenderer.framesEnd(of: project)
+        XCTAssertGreaterThan(end, t(60.1), "the outgoing clip plays to 60.2 s")
+        _ = try await CheckRequest(from: t(50), to: t(60)).run(on: h.service, context: h.context)
+        XCTAssertEqual(renderer.scans.all.filter { !$0.screen }.last?.ranges.last?.end, end)
+    }
+
+    /// Where the render's frames end decides a piece's last frames, and a
+    /// clip added far off moves it: the piece ending there is read again,
+    /// not taken from the cache.
+    func testACheckReadsTheEndAgainWhenAClipFarOffMovesIt() async throws {
+        let renderer = FakeRenderer()
+        let h = try ServiceHarness(renderer: renderer)
+        defer { h.close() }
+        _ = try await CheckRequest(from: t(50), to: t(60)).run(on: h.service, context: h.context)
+        let before = renderer.scans.all.filter { !$0.screen }.count
+        try h.apply(.insertClip(trackID: "trk_broll", clip: Clip(id: "clip_far", name: "servers", content: .media(mediaID: "med_broll"), start: t(70), duration: t(1), sourceStart: t(1))))
+        _ = try await CheckRequest(from: t(50), to: t(60)).run(on: h.service, context: h.context)
+        let scans = renderer.scans.all.filter { !$0.screen }
+        XCTAssertEqual(scans.count, before + 1, "read again")
+        XCTAssertEqual(scans.last?.ranges, [TimeRange(start: t(50), end: t(60))])
     }
 
     func testCachedFramesReadBackExactly() throws {

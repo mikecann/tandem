@@ -242,19 +242,17 @@ final class ExportPlanTests: XCTestCase {
         XCTAssertEqual(ExportPlan.megabits(320_000), "0.3 Mbps")
     }
 
-    /// An export of part of the timeline starts at the start of the frame
-    /// its range starts in. From between two frames, a clip at another
-    /// speed could show a frame of its file that no frame of the project
-    /// does, so one the privacy check never read.
-    func testAPartExportStartsOnAFrame() {
+    /// An export of part of the timeline reads from a project frame (the
+    /// frames the privacy check reads) and keeps its range as asked, so
+    /// its sound starts where it was asked to, even a sound-only WAV.
+    func testAPartExportReadsFromAProjectFrameAndKeepsItsRange() {
         let project = Project(name: "Test", settings: canvas(320, 180), media: [], videoTracks: [], audioTracks: [])
         let context = RenderContext(project: project, folder: ProjectFolder(root: URL(fileURLWithPath: NSTemporaryDirectory())))
-        func range(_ start: Double, _ end: Double) -> TimeRange {
-            let preset = ExportPreset(name: "Part", range: TimeRange(start: Time(seconds: start), end: Time(seconds: end)))
-            return ExportPipeline(context: context, preset: preset, output: URL(fileURLWithPath: "/tmp/part.mov"), progress: { _ in }).exportRange(t(10))
-        }
-        XCTAssertEqual(range(1.51, 2), TimeRange(start: Time.frames(45, at: .fps30), end: t(2)))
-        XCTAssertEqual(range(1.5, 2).start, Time.frames(45, at: .fps30))
-        XCTAssertEqual(range(-1, 2).start, .zero)
+        let asked = TimeRange(start: t(1.032), end: t(2))
+        let preset = ExportPreset(name: "Part", range: asked)
+        let range = ExportPipeline(context: context, preset: preset, output: URL(fileURLWithPath: "/tmp/part.wav"), progress: { _ in }).exportRange(t(10))
+        XCTAssertEqual(range, asked)
+        let times = ExportPipeline.pictureTimes(from: t(1.032), range: range, duration: t(10), rate: .fps30)
+        XCTAssertEqual(times.read, Time.frames(30, at: .fps30))
     }
 }

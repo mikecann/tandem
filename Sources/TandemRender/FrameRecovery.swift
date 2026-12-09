@@ -68,9 +68,10 @@ final class FrameRecovery: @unchecked Sendable {
         let reader: AVAssetReader
         let output: AVAssetReaderTrackOutput
         let end: CMTime
-        var lastTime: CMTime
+        /// The latest presentation time the last ask took a frame up to.
+        var lastLimit: CMTime
         var current: CVPixelBuffer
-        /// The first sample after `lastTime`, read but not used yet.
+        /// The first sample after `lastLimit`, read but not used yet.
         var pending: CMSampleBuffer?
 
         init(path: String, asset: AVAsset, alpha: Bool, reader: AVAssetReader, output: AVAssetReaderTrackOutput, end: CMTime, time: CMTime, current: CVPixelBuffer, pending: CMSampleBuffer?) {
@@ -80,7 +81,7 @@ final class FrameRecovery: @unchecked Sendable {
             self.reader = reader
             self.output = output
             self.end = end
-            self.lastTime = time
+            self.lastLimit = time
             self.current = current
             self.pending = pending
         }
@@ -91,7 +92,7 @@ final class FrameRecovery: @unchecked Sendable {
     /// How far past the wanted time a reader runs, so later frames can
     /// continue from it.
     static let readAhead = 2.0
-    private static let tolerance = CMTime(value: 1, timescale: 1000)
+    static let tolerance = CMTime(value: 1, timescale: 1000)
     /// How late a file's first frame can start and still be the one shown
     /// before it.
     private static let firstFrameSlack = CMTime(value: 1, timescale: 4)
@@ -114,19 +115,21 @@ final class FrameRecovery: @unchecked Sendable {
         return TimeRange(start: Time(cmTime: range.start), end: Time(cmTime: end) + Time(flicks: 1))
     }
 
-    /// The frame shown at media time `time`: the last one at or before it.
+    /// The frame shown at media time `time`: the last one at or before it,
+    /// looking `ahead` (a millisecond unless asked otherwise) past it.
     /// Times past the end hold the last frame; before the start, the first.
-    func frame(_ source: SourceTrack, at requested: CMTime) -> CVPixelBuffer? {
+    func frame(_ source: SourceTrack, at requested: CMTime, ahead: CMTime = FrameRecovery.tolerance) -> CVPixelBuffer? {
         let range = source.timeRange
         guard enabled, range.duration > .zero, requested.isNumeric else { return nil }
         let time = Self.clampedTime(requested, within: range)
+        let limit = CMTimeAdd(time, ahead)
         return lock.withLock {
             requests += 1
-            if let frame = continueSession(source, to: time) { return frame }
+            if let frame = continueSession(source, to: time, limit: limit) { return frame }
             for lookback in Self.lookbacks {
                 let start = CMTimeMaximum(range.start, CMTimeSubtract(time, CMTime(seconds: lookback, preferredTimescale: 600)))
                 let atFileStart = CMTimeCompare(start, range.start) == 0
-                guard let session = open(source, from: start, to: time) else {
+                guard let session = open(source, from: start, to: time, limit: limit) else {
                     if atFileStart { break }
                     continue
                 }
@@ -144,26 +147,25 @@ final class FrameRecovery: @unchecked Sendable {
     }
 
     /// The frame showing at `time` itself, without the millisecond `frame`
-    /// looks ahead: as stills and the player show it.
-    func frame(_ source: SourceTrack, containing time: CMTime) -> CVPixelBuffer? {
-        frame(source, at: CMTimeSubtract(time, Self.tolerance))
-    }
-
-    /// The frame showing at `time` itself, without the millisecond `frame`
     /// looks ahead, kept as `still` keeps it: a held frame's
     /// (`RenderedHold.shownTime`), as a track playing that moment shows it.
+    /// Without looking ahead at all, rather than asking a millisecond
+    /// earlier: a time at the file's start would be clamped back up to it,
+    /// and then looking ahead could take a sample after the first.
     func still(_ source: SourceTrack, containing time: CMTime) -> CVPixelBuffer? {
-        still(source, at: CMTimeSubtract(time, Self.tolerance))
+        still(source, at: time, ahead: .zero)
     }
 
     /// The frame shown at `time`, as `frame`, kept for the next ask. A
     /// freeze frame asks for the same picture on every frame it shows, while
     /// other frames of its file come and go between (a run of cuts over
     /// two held screens), so it doesn't wait on a reader's single frame.
-    func still(_ source: SourceTrack, at requested: CMTime) -> CVPixelBuffer? {
+    func still(_ source: SourceTrack, at requested: CMTime, ahead: CMTime = FrameRecovery.tolerance) -> CVPixelBuffer? {
         let range = source.timeRange
         guard enabled, range.duration > .zero, requested.isNumeric else { return nil }
-        let time = CMTimeMaximum(range.start, CMTimeMinimum(requested, CMTimeSubtract(range.end, Self.tolerance)))
+        // Kept by the latest time the frame was taken up to.
+        let clamped = CMTimeMaximum(range.start, CMTimeMinimum(requested, CMTimeSubtract(range.end, Self.tolerance)))
+        let time = CMTimeAdd(clamped, ahead)
         let path = source.url.path
         let cached: CVPixelBuffer?? = lock.withLock {
             guard let index = stills.firstIndex(where: { $0.path == path && $0.asset === source.asset && $0.alpha == source.alpha && CMTimeCompare($0.time, time) == 0 }) else { return nil }
@@ -173,7 +175,7 @@ final class FrameRecovery: @unchecked Sendable {
             return .some(entry.pixels)
         }
         if let cached { return cached }
-        let decoded = frame(source, at: time)
+        let decoded = frame(source, at: clamped, ahead: ahead)
         // Without a buffer for the copy (memory short), show the decoded
         // frame and keep nothing: the next frame tries again.
         let copy = decoded.flatMap(Self.copy)
@@ -237,12 +239,11 @@ final class FrameRecovery: @unchecked Sendable {
 
     /// Continues an open reader when the wanted time is a little later than
     /// the last one it returned.
-    private func continueSession(_ source: SourceTrack, to time: CMTime) -> CVPixelBuffer? {
+    private func continueSession(_ source: SourceTrack, to time: CMTime, limit: CMTime) -> CVPixelBuffer? {
         guard let index = sessions.firstIndex(where: { $0.path == source.url.path && $0.asset === source.asset && $0.alpha == source.alpha }) else { return nil }
         let session = sessions[index]
-        if CMTimeCompare(time, session.lastTime) == 0 { return session.current }
-        guard CMTimeCompare(time, session.lastTime) > 0, CMTimeCompare(time, session.end) < 0 else { return nil }
-        let limit = CMTimeAdd(time, Self.tolerance)
+        if CMTimeCompare(limit, session.lastLimit) == 0 { return session.current }
+        guard CMTimeCompare(limit, session.lastLimit) > 0, CMTimeCompare(time, session.end) < 0 else { return nil }
         while true {
             let sample = session.pending ?? session.output.copyNextSampleBuffer()
             session.pending = nil
@@ -253,14 +254,14 @@ final class FrameRecovery: @unchecked Sendable {
             }
             if let pixels = CMSampleBufferGetImageBuffer(sample) { session.current = pixels }
         }
-        session.lastTime = time
+        session.lastLimit = limit
         // Most recently used last.
         sessions.remove(at: index)
         sessions.append(session)
         return session.current
     }
 
-    private func open(_ source: SourceTrack, from start: CMTime, to time: CMTime) -> (session: Session, decodedFromStart: Bool)? {
+    private func open(_ source: SourceTrack, from start: CMTime, to time: CMTime, limit: CMTime) -> (session: Session, decodedFromStart: Bool)? {
         readersOpened += 1
         guard let reader = try? AVAssetReader(asset: source.asset) else { return nil }
         let end = CMTimeMinimum(source.timeRange.end, CMTimeAdd(time, CMTime(seconds: Self.readAhead, preferredTimescale: 600)))
@@ -274,7 +275,6 @@ final class FrameRecovery: @unchecked Sendable {
         guard reader.canAdd(output) else { return nil }
         reader.add(output)
         guard reader.startReading() else { return nil }
-        let limit = CMTimeAdd(time, Self.tolerance)
         var first: CMTime?
         var best: CVPixelBuffer?
         var pending: CMSampleBuffer?
@@ -304,7 +304,7 @@ final class FrameRecovery: @unchecked Sendable {
         // A reader gives the frame showing at its start time that time, so
         // a first frame later than the start means frames there failed.
         let decodedFromStart = first.map { CMTimeCompare($0, CMTimeAdd(start, Self.tolerance)) <= 0 } ?? false
-        let session = Session(path: source.url.path, asset: source.asset, alpha: source.alpha, reader: reader, output: output, end: end, time: time, current: best, pending: pending)
+        let session = Session(path: source.url.path, asset: source.asset, alpha: source.alpha, reader: reader, output: output, end: end, time: limit, current: best, pending: pending)
         return (session, decodedFromStart)
     }
 

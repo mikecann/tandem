@@ -66,15 +66,17 @@ Project ──RenderPlanner──▶ RenderPlan (pure)
   last). A one-sided
   transition sits inside its clip. Short clips with overlapping transitions
   nest: `(A to B) to C`.
-- Speed uses `scaleTimeRange`. A reader works out a scaled edit's file
-  time 10 to 100 µs short, so a frame landing on a file frame's start
-  (every other frame at 1.5x) came out as the frame before in exports and
-  the check, while stills and the player showed the frame itself
-  (`Clip.pictureTime`). So the picture goes on a little later in its file,
-  the smallest lead that puts the most frames at least 0.2 ms inside their
-  file frames (`CompositionAssembler.speedLead`, from the file's own frame
-  times), and the compositor decodes the frames no lead fits (a 29.97 fps
-  file at 1.5x in a 30 fps project) itself. Media that runs out holds its
+- Speed uses `scaleTimeRange`. One known disagreement is left: reading a
+  scaled edit, an AVAssetReader (exports and the check) works out a file
+  time 10 to 100 µs short, so where a frame's exact file time is a file
+  frame's start (every other frame of a 30 fps file at 1.5x in a 30 fps
+  project) it shows the frame before, while stills and the player show
+  the frame itself (`Clip.pictureTime`). Placing the picture a little
+  later in its file fixed some cases and broke others (off-grid starts,
+  29.97 fps files, files without a frame table), and decoding the leftover
+  frames directly opened a reader per layer per frame, so it was dropped.
+  The playback check keeps this as a known failure (`PlaybackCheckTests.knownFailures`).
+  Media that runs out holds its
   edge frame (video, first or last; the direct decode path clamps to the
   first frame too) or goes quiet (audio). That's how a clip with
   `holdEdges` runs past its file, too.
@@ -107,6 +109,16 @@ Project ──RenderPlanner──▶ RenderPlan (pure)
   those either; a frame the end rounds up past (1 ms, 1.5 ms, 14 ms) is in
   every path. Nothing is cut from the render for it: clips, transitions
   and sound play to the end.
+- An export's pictures are the frames the privacy check reads
+  (`ExportPipeline.pictureTimes`). It reads from a project frame, even
+  when it starts early (`readStart`) or its range starts between two, so
+  its pictures are the project's frames: the one showing at the range's
+  start goes in at the start, and the sound starts exactly where asked.
+  No picture from the frame cutoff on is written at all, the earlier of
+  the timeline's (`framesEnd`) and the file's own, which a part export
+  times from its start. The check reads to the render's end too,
+  transition tails past the last clip included, and its cache keys a
+  piece by where the frames end when that's inside it.
 - Graphic clips (`.graphic`) with a built-in template, the section card
   (`sectionCard`), are drawn by the compositor like titles. Other graphic
   templates aren't rendered yet: there's no rendered-file contract, and

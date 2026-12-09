@@ -192,6 +192,14 @@ public final class FrameRenderer: @unchecked Sendable {
         return image
     }
 
+    /// Where the frames of `project`'s render end (`RenderPlanner.framesEnd`):
+    /// past its last clip while a transition's tail plays on, and short of
+    /// a last frame the exported file rounds away. The check reads to
+    /// here, as the privacy check does.
+    public static func framesEnd(of project: Project) -> Time {
+        RenderPlanner.framesEnd(of: RenderPlanner.plan(project, format: nil, assets: nil).duration)
+    }
+
     /// When the last frame of a video `duration` long starts: the latest
     /// time a still is drawn at. A whole frame before the end only when the
     /// video ends on a frame. One that ends part way through its last

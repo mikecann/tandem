@@ -29,11 +29,6 @@ struct SceneClip {
     /// keyframe).
     var pictureRecovery: TimeRange?
     var matteRecovery: TimeRange?
-    /// How the picture and matte at another speed went on their tracks
-    /// (`CompositionAssembler.SpeedPlacement`): frames landing too near a
-    /// file frame's edge there are decoded directly.
-    var picturePlacements: [CompositionAssembler.SpeedPlacement] = []
-    var mattePlacements: [CompositionAssembler.SpeedPlacement] = []
     var redactions: [SourceRedaction] = []
     var frameRate: FrameRate = .fps30
     var privacyTiming: SourcePrivacyTiming = .allFrames
@@ -245,7 +240,7 @@ struct FrameComposer {
         switch clip.content {
         case .media:
             if let track = ref.pictureTrack {
-                guard let frame = frame(track, sceneClip.picture, sceneClip.pictureRecovery, sceneClip.picturePlacements, sceneClip, at: time, sources: sources) else {
+                guard let frame = frame(track, sceneClip.picture, sceneClip.pictureRecovery, sceneClip, at: time, sources: sources) else {
                     return nil
                 }
                 image = Self.oriented(frame, sceneClip.pictureTransform)
@@ -353,7 +348,7 @@ struct FrameComposer {
 
         var cutOut = false
         if let cutout = video.cutout, cutout.enabled, let track = ref.matteTrack,
-           let matte = frame(track, sceneClip.matte, sceneClip.matteRecovery, sceneClip.mattePlacements, sceneClip, at: time, sources: sources) {
+           let matte = frame(track, sceneClip.matte, sceneClip.matteRecovery, sceneClip, at: time, sources: sources) {
             image = Self.cutout(image, matte: Self.oriented(matte, sceneClip.matteTransform), settings: cutout, displaySize: size, unit: unit, layerScale: total)
             cutOut = true
         }
@@ -409,37 +404,29 @@ struct FrameComposer {
     /// there (then decoded directly), or missing: a layer in the stack
     /// always has a frame to show, so an empty source means a decode failed
     /// (open-GOP leading frames), not a gap.
-    func frame(_ track: Int, _ source: SourceTrack?, _ bad: TimeRange?, _ placements: [CompositionAssembler.SpeedPlacement], _ clip: SceneClip, at time: Time, sources: FrameSources) -> CIImage? {
+    func frame(_ track: Int, _ source: SourceTrack?, _ bad: TimeRange?, _ clip: SceneClip, at time: Time, sources: FrameSources) -> CIImage? {
         // A held frame (`Clip.holds`) is decoded here, as a freeze is: the
         // track plays straight through the hold (`CompositionAssembler.insert`),
         // so every path shows the frame the hold does
         // (`RenderedHold.shownTime`), whatever AVFoundation would make of it.
-        // So is a frame of a picture at another speed that lands too near
-        // the edge of the file frame it shows for a reader to be sure of
-        // showing it (`CompositionAssembler.speedLead`).
         let held = clip.isHeld(at: time)
-        let edge = !held && placements.contains { $0.timeline.contains(time) && !$0.landsInside(at: time) }
-        var direct = held || edge || bad?.contains(time) ?? false
+        var direct = held || bad?.contains(time) ?? false
         if stills, !direct, let map = source?.leading {
             direct = map.window(containing: Time(cmTime: clip.mediaTime(at: time))) != nil
         }
-        if direct { return recovered(source, clip, at: time, exact: edge) ?? sources.frame(track: track) }
+        if direct { return recovered(source, clip, at: time) ?? sources.frame(track: track) }
         return sources.frame(track: track) ?? recovered(source, clip, at: time)
     }
 
     /// The frame at a clip's media time, decoded directly. A freeze frame's
-    /// is kept, as it shows on every frame of the clip. `exact` takes the
-    /// file frame showing at that time itself, as stills do, without the
-    /// millisecond `FrameRecovery.frame` looks ahead.
-    func recovered(_ source: SourceTrack?, _ clip: SceneClip, at time: Time, exact: Bool = false) -> CIImage? {
+    /// is kept, as it shows on every frame of the clip.
+    func recovered(_ source: SourceTrack?, _ clip: SceneClip, at time: Time) -> CIImage? {
         guard let source, let recovery = scene.recovery else { return nil }
         let pixels: CVPixelBuffer?
         if let held = clip.heldMediaTime(at: time) {
             pixels = recovery.still(source, containing: held)
         } else if clip.clip.freezeFrame {
             pixels = recovery.still(source, at: clip.mediaTime(at: time))
-        } else if exact {
-            pixels = recovery.frame(source, containing: clip.mediaTime(at: time))
         } else {
             pixels = recovery.frame(source, at: clip.mediaTime(at: time))
         }

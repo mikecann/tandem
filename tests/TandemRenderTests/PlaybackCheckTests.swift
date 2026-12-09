@@ -476,12 +476,40 @@ final class PlaybackCheckTests: XCTestCase {
 
     /// Seeds that fail for bugs this check found and that aren't fixed
     /// yet, skipped unless replayed with TANDEM_PLAYBACK_SEED. Take a seed
-    /// out once its bug is fixed, with what it was in the commit. None now:
-    /// the first runs' seeds (1, 3, 5, 9, 12, 33, 44, 53, 56, 60) were held
-    /// frames and speed changes showing another frame of the file in
-    /// exports and the check, a timeline ending under a millisecond past a
-    /// frame, and a transition reaching back before 0.
-    static let knownFailures: [UInt64: String] = [:]
+    /// out once its bug is fixed, with what it was in the commit. The first
+    /// runs' other seeds (3, 5, 9, 12, 33, 44, 53, 56, 60) were held frames
+    /// showing another frame of the file in exports and the check, a
+    /// timeline ending under a millisecond past a frame, and a transition
+    /// reaching back before 0, all fixed.
+    static let knownFailures: [UInt64: String] = [
+        // Shrunk: one clip of a 30 fps file at 1.5x from 0, 0 to 0.1333 s
+        // in a 30 fps project (the hold over its first 0.02 s of the file
+        // plays no part). Reading a scaled edit, an AVAssetReader (exports
+        // and the check's scan) works out a file time 10 to 100 µs short of
+        // the real one, so where a frame's exact file time is a file frame's
+        // start (frame 2 here, 0.1 s into the file, frame 3's start) it
+        // shows the frame before, while stills and the player, which are
+        // exact, show the frame itself, as `Clip.pictureTime` says. Placing
+        // the picture a little later in its file was tried and dropped: the
+        // lead's own rounding could disagree with `pictureTime`, no lead fits
+        // every frame of a 29.97 fps file in a 30 fps project, files without
+        // a frame table escaped it, and decoding the leftover frames directly
+        // opened a reader per layer per frame. A real fix needs every path to
+        // work out a scaled frame's file time the same exact way: Tandem
+        // mapping each output frame to its file frame itself (one edit per
+        // frame stalls AVFoundation, #132 and #133), or AVFoundation fixing
+        // the reader. Seldom seen: it takes a frame landing exactly on a file
+        // frame's start, and the frame it shows instead is the one before.
+        1: "at 1.5x, the export and the check's readers show the file's frame 2 at 0.0667 s (0.1 s into the file, frame 3's start), the stills and the player frame 3",
+        // Found by a 60-seed run after the speed lead was dropped, though
+        // nothing here plays at another speed: it fails about one run in
+        // three, so it's the playing player's timing, not the timeline. A
+        // 24 fps clip from 0.3333 s (with a hold over its first 0.108 s), at
+        // 24 fps, under a fade from black and a picture in picture. At
+        // 0.5833 s the clip is 0.9167 s into its file, exactly frame 22's
+        // start, and the player, playing, sometimes still shows frame 21.
+        20: "now and then, the player playing shows the main clip's file frame 21 at 0.5833 s (0.9167 s into a 24 fps file, frame 22's start), where the export and stills show 22"
+    ]
 
     func testEveryPathDrawsRandomTimelinesAlike() async throws {
         let env = ProcessInfo.processInfo.environment
