@@ -158,28 +158,35 @@ extension Time: Codable {
     /// samples) onto a sample when read, and a clip's start and length each
     /// rounded their own way: two clips cut on a frame reopened a sample
     /// apart, and under a transition every edit was refused ("joins clips
-    /// that don't meet"). Past about ten days ten decimals don't fit in a
+    /// that don't meet").
+    ///
+    /// Everything an older Tandem wrote had six decimals or fewer, and
+    /// reads on the nearest sample as it always did. So a time off the
+    /// sample grid that lands on a whole microsecond (three 29.97 fps
+    /// frames are 0.1001 s) gets a 0.4 ns tail, a third of a flick, to
+    /// read as itself. Past about ten days ten decimals don't fit in a
     /// Double, so the seconds are written as they are.
     var writtenSeconds: Double {
         guard abs(seconds) < 900_000 else { return seconds }
         let whole = Double(flicks / Time.flicksPerSecond)
         let fraction = Double(flicks % Time.flicksPerSecond) / Double(Time.flicksPerSecond)
-        return whole + (fraction * 10_000_000_000).rounded() / 10_000_000_000
+        let written = whole + (fraction * 10_000_000_000).rounded() / 10_000_000_000
+        guard flicks % Time.flicksPerSample48k != 0, Time.hasSixDecimalsAtMost(written) else { return written }
+        return written + (flicks < 0 ? -4e-10 : 4e-10)
     }
 
-    /// Reads saved seconds back. Six decimals or fewer within half a
-    /// microsecond of a sample is that sample: a time on the grid as older
-    /// Tandems saved it, or as typed (83.5). Anything else is its own
-    /// flick: what `writtenSeconds` saved. Those never look like the
-    /// first: an NTSC frame, even on a whole microsecond (0.1001 s), is a
-    /// fifth of a sample (4.2 µs) or more from any sample it isn't on.
+    /// Reads saved seconds back. Six decimals or fewer is the nearest
+    /// sample, as every older Tandem read it and as an agent types it
+    /// (83.5). More is its own flick, as `writtenSeconds` saved it.
     static func readFlicks(seconds: Double) -> Int64 {
-        let flick = nearestFlick(seconds: seconds)
+        hasSixDecimalsAtMost(seconds) ? snapToSampleGrid(seconds: seconds) : nearestFlick(seconds: seconds)
+    }
+
+    /// Ten decimals step by 0.0001 µs, and a time off a whole microsecond
+    /// is at least 1/3528 µs (0.0003) off it, so 0.0001 µs tells them apart.
+    static func hasSixDecimalsAtMost(_ seconds: Double) -> Bool {
         let micros = seconds * 1_000_000
-        guard abs(micros - micros.rounded()) <= max(0.001, 2 * micros.ulp) else { return flick }
-        let sample = snapToSampleGrid(seconds: seconds)
-        // Half a microsecond is 352.8 flicks.
-        return abs(flick - sample) <= 353 ? sample : flick
+        return abs(micros - micros.rounded()) <= max(0.000_1, 2 * micros.ulp)
     }
 
     /// Whole seconds and the fraction apart, so a time days long still

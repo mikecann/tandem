@@ -249,6 +249,22 @@ public final class ProjectJournal: @unchecked Sendable {
         }
     }
 
+    /// The first entry newer than `revision` that a newer Tandem wrote, by
+    /// the schema each line names, whether or not the rest of it decodes.
+    func newerEntry(after revision: Int) -> (revision: Int, schema: Int)? {
+        queue.sync {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            struct Header: Decodable { var revision: Int; var schemaVersion: Int? }
+            let decoder = JSONDecoder()
+            for line in data.split(separator: 0x0A) {
+                guard let header = try? decoder.decode(Header.self, from: Data(line)), header.revision > revision,
+                      let schema = header.schemaVersion, schema > Project.currentSchemaVersion else { continue }
+                return (header.revision, schema)
+            }
+            return nil
+        }
+    }
+
     /// Starts a fresh journal, for a file whose journal belongs to
     /// something else (a version saved over an old file of that name).
     public func truncate() {
@@ -315,6 +331,12 @@ public final class ProjectJournal: @unchecked Sendable {
         project: Project, revision: Int, sourceFolder: URL? = nil,
         replayed: ((_ entry: Entry, _ before: Project, _ after: Project) -> Void)? = nil
     ) throws -> (project: Project, revision: Int)? {
+        // A newer Tandem's edit could mean something this one doesn't do,
+        // or not decode here at all and be skipped; better to stop than
+        // replay around it and lose it at the next save.
+        if let newer = newerEntry(after: revision) {
+            throw EditError.invalid("Recovery stopped at edit \(newer.revision): a newer Tandem (schema \(newer.schema)) made it. Open the project in that Tandem. Your saved project and journal are unchanged.")
+        }
         let pending = entries(after: revision)
         guard !pending.isEmpty else { return nil }
         var current = project
@@ -326,11 +348,6 @@ public final class ProjectJournal: @unchecked Sendable {
                 current = try ProjectFile.migrate(snapshot, sourceFolder: sourceFolder)
                 replayed?(entry, before, current)
             } else if let batch = entry.batch {
-                // A newer Tandem's edit could mean something this one
-                // doesn't do; better to stop than replay it wrong.
-                if let schema = entry.schemaVersion, schema > Project.currentSchemaVersion {
-                    throw EditError.invalid("Recovery stopped at edit \(entry.revision) (\(batch.label)): a newer Tandem (schema \(schema)) made it. Open the project in that Tandem. Your saved project and journal are unchanged.")
-                }
                 var context = EditContext(seed: entry.seed ?? 0, sourceFolder: sourceFolder)
                 var working = current
                 do {

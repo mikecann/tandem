@@ -28,19 +28,17 @@ final class TimeTests: XCTestCase {
         }
         // Reviewers' cases: an exact time on a whole microsecond, one a few
         // hundred flicks from a sample, a single flick.
-        for flicks: Int64 in [776_230_560, 705_600_423, 705_600_635, 1, 212, 70_630_560] {
+        for flicks: Int64 in [776_230_560, 705_600_423, 705_600_635, 1, 212, 70_630_560, 14_817, 14_818, 29_635, 73_383, 705_614_818, -70_630_560] {
             let time = Time(flicks: flicks)
             XCTAssertEqual(try exact.decode(Time.self, from: JSONEncoder().encode(time)), time)
         }
         XCTAssertEqual(String(decoding: try JSONEncoder().encode(Time(seconds: 12.345)), as: UTF8.self), "12.345")
         XCTAssertEqual(String(decoding: try JSONEncoder().encode(Time.frames(1, at: FrameRate(30000, 1001))), as: UTF8.self), "0.0333666667")
-        // Six decimals near a sample, as older files and agents write a
-        // time on the grid, is that sample.
-        for text in ["0.000021", "12.345", "83.5", "0.033375"] {
+        // Six decimals or fewer, as older files and agents write times, is
+        // the nearest sample, as it always was.
+        for text in ["0.000021", "12.345", "83.5", "0.033375", "12.345678", "0.033367", "0.1001"] {
             XCTAssertEqual(try exact.decode(Time.self, from: Data(text.utf8)), Time(seconds: Double(text)!), text)
         }
-        // Further from one, it's the time as written.
-        XCTAssertEqual(try exact.decode(Time.self, from: Data("12.345678".utf8)), Time(flicks: 8_711_110_397))
         // A frame days into a timeline still comes back to the flick.
         let late = Time.frames(149_850_164, at: FrameRate(30000, 1001))
         XCTAssertEqual(try exact.decode(Time.self, from: JSONEncoder().encode(late)), late)

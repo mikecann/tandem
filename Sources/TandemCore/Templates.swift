@@ -146,7 +146,9 @@ public struct TemplateClip: Codable, Equatable, Sendable {
             fields["content"] = .object(["media": .object(["mediaID": .string("")])])
             raw = .object(fields)
         }
-        clip = try raw.decode(as: Clip.self)
+        // The same reading of times as the rest of the command: an agent's
+        // (`requestKey`) or an older file's (`samplesKey`).
+        clip = try raw.decode(as: Clip.self, userInfo: decoder.userInfo.compactMapValues { $0 as? any Sendable })
     }
 }
 
