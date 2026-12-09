@@ -159,7 +159,7 @@ final class CheckAPITests: XCTestCase {
         let renderer = FakeRenderer()
         let h = try ServiceHarness(project: project, renderer: renderer)
         defer { h.close() }
-        let end = FrameRenderer.framesEnd(of: project)
+        let end = await FrameRenderer.framesEnd(of: RenderContext(project: project, folder: ProjectFolder(root: h.folder.url)))
         XCTAssertGreaterThan(end, t(60.1), "the outgoing clip plays to 60.2 s")
         _ = try await CheckRequest(from: t(50), to: t(60)).run(on: h.service, context: h.context)
         XCTAssertEqual(renderer.scans.all.filter { !$0.screen }.last?.ranges.last?.end, end)

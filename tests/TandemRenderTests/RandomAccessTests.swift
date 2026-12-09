@@ -168,6 +168,60 @@ final class RandomAccessTests: XCTestCase {
         XCTAssertEqual(TestMedia.readIndex(Bitmap(CIImage(cvPixelBuffer: pixels), size: CGSize(width: 320, height: 180)), in: whole), 0)
     }
 
+    /// A hold past a file's end, or inside a last frame shorter than the
+    /// 1 ms a still looks ahead, shows the last frame, as the sample table
+    /// had it. Stills were kept 1 ms short of the end, which is the frame
+    /// before when the last is 0.5 ms long (2000 fps).
+    func testAHeldFrameAtAFilesEndShowsItsLastSample() async throws {
+        let media = try TestMedia()
+        let url = try await media.movie("fast.mov", seconds: 0.004, fps: 2000, draw: { TestMedia.drawIndex($0, $1) })
+        let asset = AVURLAsset(url: url)
+        let track = try await asset.loadTracks(withMediaType: .video)[0]
+        let source = SourceTrack(url: url, asset: asset, track: track, timeRange: try await track.load(.timeRange))
+        for seconds in [0.0036, 0.01] {
+            let pixels = try XCTUnwrap(FrameRecovery().still(source, containing: CMTime(seconds: seconds, preferredTimescale: 705_600_000)))
+            XCTAssertEqual(TestMedia.readIndex(Bitmap(CIImage(cvPixelBuffer: pixels), size: CGSize(width: 320, height: 180)), in: whole), 7, "at \(seconds) s")
+        }
+    }
+
+    /// Nine layers held at once, then the check's four readers holding
+    /// frames of the same nine files side by side. Eight stills were kept,
+    /// so each layer pushed out the next one's picture and every frame
+    /// opened nine readers again (270 over these 30 frames). Now each
+    /// picture is decoded once, and the four readers don't wait on each
+    /// other's decoding.
+    func testNineHeldLayersAndFourReadersDecodeEachPictureOnce() async throws {
+        let media = try TestMedia()
+        var sources: [SourceTrack] = []
+        for index in 0..<9 {
+            let url = try await media.movie("layer\(index).mov", seconds: 2, draw: { TestMedia.drawIndex($0, $1) })
+            let asset = AVURLAsset(url: url)
+            let track = try await asset.loadTracks(withMediaType: .video)[0]
+            sources.append(SourceTrack(url: url, asset: asset, track: track, timeRange: try await track.load(.timeRange)))
+        }
+        let recovery = FrameRecovery()
+        let held = CMTime(seconds: 1, preferredTimescale: 600)
+        let started = Date()
+        for _ in 0..<30 {
+            for source in sources { XCTAssertNotNil(recovery.still(source, containing: held)) }
+        }
+        XCTAssertEqual(recovery.readersOpened, 9, "one reader a layer, in \(Date().timeIntervalSince(started)) s")
+
+        // Each reader holds its own frame of every file.
+        let shared = sources
+        let missing = LockedTimes()
+        DispatchQueue.concurrentPerform(iterations: 4) { reader in
+            let time = CMTime(value: CMTimeValue(10 + reader * 5), timescale: 30)
+            for _ in 0..<30 {
+                for source in shared where recovery.still(source, containing: time) == nil {
+                    missing.set(missing.value + [Time(cmTime: time)])
+                }
+            }
+        }
+        XCTAssertTrue(missing.value.isEmpty)
+        XCTAssertLessThanOrEqual(recovery.readersOpened, 9 + 4 * 9, "each reader's pictures decoded once")
+    }
+
     func testAPausedPlayerShowsLeadingFrames() async throws {
         let media = try TestMedia()
         _ = try await openGOPMovie(media, name: "remuxed.mov", stripSyncGroup: true)

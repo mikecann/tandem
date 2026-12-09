@@ -42,13 +42,13 @@ struct CheckCache: Sendable {
 
     /// The scan of `ranges`, from the cache where each piece is there and
     /// from `render` for the rest (the missing pieces, joined where they
-    /// touch), which are then kept.
+    /// touch), which are then kept. `framesEnd` is where the render's
+    /// frames end (`FrameRenderer.framesEnd`).
     func scan(
-        project: Project, analysis: AnalysisSource, ranges: [TimeRange], width: Int, scanlines: Bool,
+        project: Project, analysis: AnalysisSource, ranges: [TimeRange], framesEnd end: Time, width: Int, scanlines: Bool,
         render: @Sendable ([TimeRange]) async throws -> [FrameStats]
     ) async throws -> [FrameStats] {
         let pieces = QualityCheck.pieces(of: ranges, every: FrameScanner.pieceLength)
-        let end = FrameRenderer.framesEnd(of: project)
         let keys = pieces.map { key(for: $0, project: project, analysis: analysis, width: width, scanlines: scanlines, framesEnd: end) }
         var found: [[FrameStats]?] = keys.map(load)
         let missing = found.indices.filter { found[$0] == nil }

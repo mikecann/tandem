@@ -69,8 +69,14 @@ enum ZoomUpscaling {
         let length = segment.freeze ? .zero : segment.timeline.duration.scaled(by: abs(segment.speed))
         let start = max(.zero, segment.sourceStart)
         // A frame held over a flash can be from before the stretch (a hold
-        // on the clip's first frame shows the file's frame before it).
-        let held = segment.holds.map { max(.zero, $0.frame) }
+        // on the clip's first frame shows the file's frame before it), and
+        // the frame it shows is the one a millisecond before its held time
+        // (`RenderedHold.shownTime`; at most a millisecond, so this covers
+        // it at any frame rate). From the held time itself, a copy starting
+        // on it was taken to cover a hold that shows the frame before, and
+        // the copy's black before its start was exported; a matte stopped
+        // short of it the same way.
+        let held = segment.holds.map { max(.zero, RenderedHold.shownTime($0.frame, projectFrame: Time(seconds: 1))) }
         return TimeRange(start: ([start] + held).min() ?? start, end: ([start + length] + held).max() ?? start + length)
     }
 

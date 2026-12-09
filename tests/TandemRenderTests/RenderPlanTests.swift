@@ -37,6 +37,9 @@ final class FakeAssets: RenderAssets, @unchecked Sendable {
         return whole ?? matteSpans[item.id]?.first { $0.span.contains(range) }?.url
     }
     func matteIsStandIn(for item: MediaItem, mode: CutoutMode?, covering range: TimeRange) -> Bool { matteIsStandIn(for: item) }
+    /// By media ID: converted copies of files macOS can't decode.
+    var converted: [String: URL] = [:]
+    func convertedURL(for item: MediaItem) -> URL? { converted[item.id] }
 }
 
 extension StackNode {

@@ -194,7 +194,7 @@ final class PartFrameEndTests: XCTestCase {
     }
 }
 
-private final class LockedTimes: @unchecked Sendable {
+final class LockedTimes: @unchecked Sendable {
     private let lock = NSLock()
     private var times: [Time] = []
     var value: [Time] { lock.withLock { times } }

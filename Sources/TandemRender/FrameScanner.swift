@@ -152,8 +152,17 @@ public enum FrameScanner {
     private static func readNow(_ built: BuiltComposition, tracks: [AVAssetTrack], range: TimeRange, scanlines: Bool, leadIn: Time, stallLimit: TimeInterval, from start: Time?) throws -> [FrameStats] {
         let reader = try AVAssetReader(asset: built.composition)
         // As an export does: frames that can't be decoded from a seek are
-        // read from their keyframe, and those before the range dropped.
-        let from = start ?? ExportPipeline.readStart(max(.zero, range.start - leadIn), composition: built.composition, instructions: built.videoComposition.instructions)
+        // read from their keyframe, and those before the range dropped. And
+        // from one of the project's frames (`ExportPipeline.onFrame`): a
+        // reader's frames step on from where it starts, and a piece from
+        // 10 s at 29.97 fps read the timeline 10 ms before each of its
+        // frames, so other pictures than an export's, and one too many
+        // before the end.
+        let step = Time(cmTime: built.videoComposition.frameDuration)
+        let from = start ?? ExportPipeline.onFrame(
+            ExportPipeline.readStart(ExportPipeline.onFrame(max(.zero, range.start - leadIn), step: step), composition: built.composition, instructions: built.videoComposition.instructions),
+            step: step
+        )
         reader.timeRange = CMTimeRange(start: from.cmTime, end: range.end.cmTime)
         let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA

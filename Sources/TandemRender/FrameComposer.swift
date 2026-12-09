@@ -32,6 +32,21 @@ struct SceneClip {
     var redactions: [SourceRedaction] = []
     var frameRate: FrameRate = .fps30
     var privacyTiming: SourcePrivacyTiming = .allFrames
+    /// `clip.renderedHolds`, worked out once (`RenderEngine.sceneClips`):
+    /// it sorts and moves holds onto frames, and is asked for several
+    /// times a frame.
+    var cachedHolds: [RenderedHold]?
+
+    /// The clip's held stretches on the timeline (`Clip.renderedHolds`).
+    func renderedHolds() -> [RenderedHold] {
+        guard !clip.holds.isEmpty else { return [] }
+        return cachedHolds ?? clip.renderedHolds(rate: frameRate)
+    }
+
+    /// `Clip.pictureTime`, from the holds worked out once.
+    func pictureTime(at time: Time) -> Time {
+        renderedHolds().first { $0.timeline.contains(time) }?.frame ?? clip.sourceTime(atTimelineTime: time)
+    }
 
     /// Whether a frame held over a flash (`Clip.holds`) shows at `time`.
     func isHeld(at time: Time) -> Bool {
@@ -41,7 +56,7 @@ struct SceneClip {
     /// The file time whose frame a hold showing at `time` shows
     /// (`RenderedHold.shownTime`), or nil where no hold does.
     func heldMediaTime(at time: Time) -> CMTime? {
-        guard !clip.holds.isEmpty, let hold = clip.renderedHolds(rate: frameRate).first(where: { $0.timeline.contains(time) }) else { return nil }
+        guard let hold = renderedHolds().first(where: { $0.timeline.contains(time) }) else { return nil }
         return max(RenderedHold.shownTime(hold.frame, projectFrame: frameRate.frameDuration) + (media?.pictureDelay ?? .zero), .zero).cmTime
     }
 
@@ -60,7 +75,7 @@ struct SceneClip {
     /// frame, held. A file whose picture lags its sound shows its picture
     /// that much later (`MediaItem.pictureDelay`), as the plan does.
     func mediaTime(at time: Time) -> CMTime {
-        let t = clip.pictureTime(atTimelineTime: time, rate: frameRate)
+        let t = pictureTime(at: time)
         return max(t + (media?.pictureDelay ?? .zero), .zero).cmTime
     }
 }
@@ -298,12 +313,12 @@ struct FrameComposer {
         // handles. Protect every occurrence of the selected source frames.
         var appliedPrivacy = false
         for protection in sceneClip.redactions where !protection.sources.isEmpty {
-            let pictureTime = clip.pictureTime(atTimelineTime: time, rate: sceneClip.frameRate)
+            let pictureTime = sceneClip.pictureTime(at: time)
             let shown = RedactionSafety.displayedSource(pictureTime, media: sceneClip.media, frame: scene.frameDuration)
             let nominal = RedactionSafety.displayedSource(clip.sourceTime(atTimelineTime: time), media: sceneClip.media, frame: scene.frameDuration)
             let boundary = RedactionSafety.displayedSource(time < clip.start ? clip.sourceStart : clip.sourceEnd - scene.frameDuration.scaled(by: clip.speed), media: sceneClip.media, frame: scene.frameDuration)
             let handle = !clip.range.contains(time) && protection.sources.contains { $0.contains(boundary) }
-            let held = clip.renderedHolds(rate: sceneClip.frameRate).contains { $0.timeline.contains(time) }
+            let held = sceneClip.renderedHolds().contains { $0.timeline.contains(time) }
             let decodedHold = RedactionSafety.heldSource(pictureTime, media: sceneClip.media, frame: scene.frameDuration)
             let ownCopy = clip.video?.redaction == protection.region && RedactionSafety.effect(on: clip).map { $0.type == protection.effect.type && $0.params == protection.effect.params } == true
             let decoded = RedactionSafety.frozenSources(pictureTime, media: sceneClip.media, frame: scene.frameDuration).contains { candidate in protection.sources.contains { $0.contains(candidate) } }

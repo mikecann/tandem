@@ -41,9 +41,14 @@ struct SourceTrack: @unchecked Sendable {
 final class FrameRecovery: @unchecked Sendable {
     static let shared = FrameRecovery()
 
+    /// Guards the lists and counters only: readers are opened and read
+    /// outside it, so the check's four parallel readers, each decoding held
+    /// and frozen frames of their own, don't wait on each other.
     private let lock = NSLock()
+    /// Open readers not in use. One in use is taken out of the list, so
+    /// it's only ever read by one ask at a time.
     private var sessions: [Session] = []
-    private let maxSessions = 3
+    private let maxSessions = 6
     /// Frames asked for, and readers opened to decode them, since launch.
     private(set) var requests = 0
     private(set) var readersOpened = 0
@@ -54,8 +59,13 @@ final class FrameRecovery: @unchecked Sendable {
     /// A frame that couldn't be decoded is kept too, as nil, for a moment
     /// (`failureLife`), so a broken file isn't read again for every frame
     /// of an export, but is tried again later.
-    private var stills: [(asset: AVAsset, path: String, time: CMTime, alpha: Bool, pixels: CVPixelBuffer?, at: Date)] = []
-    private let maxStills = 8
+    /// Kept up to `maxStillBytes`, which is plenty: a held or frozen frame
+    /// is the same picture for its whole stretch, so once a frame is in it
+    /// stays useful. Eight pictures used to be the limit, and nine layers
+    /// held at once (or the check's four readers between them) each pushed
+    /// out the next one's every frame, and opened a reader again for it.
+    private var stills: [(asset: AVAsset, path: String, time: CMTime, alpha: Bool, pixels: CVPixelBuffer?, bytes: Int, at: Date)] = []
+    private let maxStillBytes = 512 * 1024 * 1024
     static let failureLife: TimeInterval = 2
 
     /// An open reader positioned just after the last frame it returned.
@@ -115,35 +125,53 @@ final class FrameRecovery: @unchecked Sendable {
         return TimeRange(start: Time(cmTime: range.start), end: Time(cmTime: end) + Time(flicks: 1))
     }
 
+    /// Where a time is clamped to before looking `ahead`: inside the file,
+    /// and far enough short of its end that the look-ahead doesn't run past
+    /// it. Without looking ahead, just short of the end, so a time past it
+    /// shows the last frame however short that is (a 2000 fps track ending
+    /// before its sound), as the file's own sample table says.
+    static func clamped(_ requested: CMTime, within range: CMTimeRange, ahead: CMTime) -> CMTime {
+        let short = CMTimeCompare(ahead, .zero) > 0 ? ahead : CMTime(value: 1, timescale: CMTimeScale(Time.flicksPerSecond))
+        return CMTimeMaximum(range.start, CMTimeMinimum(requested, CMTimeSubtract(range.end, short)))
+    }
+
     /// The frame shown at media time `time`: the last one at or before it,
     /// looking `ahead` (a millisecond unless asked otherwise) past it.
     /// Times past the end hold the last frame; before the start, the first.
     func frame(_ source: SourceTrack, at requested: CMTime, ahead: CMTime = FrameRecovery.tolerance) -> CVPixelBuffer? {
         let range = source.timeRange
         guard enabled, range.duration > .zero, requested.isNumeric else { return nil }
-        let time = Self.clampedTime(requested, within: range)
+        let time = Self.clamped(requested, within: range, ahead: ahead)
         let limit = CMTimeAdd(time, ahead)
-        return lock.withLock {
+        let taken: Session? = lock.withLock {
             requests += 1
-            if let frame = continueSession(source, to: time, limit: limit) { return frame }
-            for lookback in Self.lookbacks {
-                let start = CMTimeMaximum(range.start, CMTimeSubtract(time, CMTime(seconds: lookback, preferredTimescale: 600)))
-                let atFileStart = CMTimeCompare(start, range.start) == 0
-                guard let session = open(source, from: start, to: time, limit: limit) else {
-                    if atFileStart { break }
-                    continue
-                }
-                if session.decodedFromStart || atFileStart {
-                    keep(session.session)
-                    return session.session.current
-                }
-                // The first frames were undecodable leading frames, and so
-                // may the wanted one have been: start further back.
-                session.session.reader.cancelReading()
-                if atFileStart { break }
-            }
-            return nil
+            return takeSession(for: source)
         }
+        if let taken {
+            if let frame = continueSession(taken, source, to: time, limit: limit) {
+                lock.withLock { keep(taken) }
+                return frame
+            }
+            // Behind where it is, or past where it reads to: a new one.
+            taken.reader.cancelReading()
+        }
+        for lookback in Self.lookbacks {
+            let start = CMTimeMaximum(range.start, CMTimeSubtract(time, CMTime(seconds: lookback, preferredTimescale: 600)))
+            let atFileStart = CMTimeCompare(start, range.start) == 0
+            guard let session = open(source, from: start, to: time, limit: limit) else {
+                if atFileStart { break }
+                continue
+            }
+            if session.decodedFromStart || atFileStart {
+                lock.withLock { keep(session.session) }
+                return session.session.current
+            }
+            // The first frames were undecodable leading frames, and so
+            // may the wanted one have been: start further back.
+            session.session.reader.cancelReading()
+            if atFileStart { break }
+        }
+        return nil
     }
 
     /// The frame showing at `time` itself, without the millisecond `frame`
@@ -164,7 +192,7 @@ final class FrameRecovery: @unchecked Sendable {
         let range = source.timeRange
         guard enabled, range.duration > .zero, requested.isNumeric else { return nil }
         // Kept by the latest time the frame was taken up to.
-        let clamped = CMTimeMaximum(range.start, CMTimeMinimum(requested, CMTimeSubtract(range.end, Self.tolerance)))
+        let clamped = Self.clamped(requested, within: range, ahead: ahead)
         let time = CMTimeAdd(clamped, ahead)
         let path = source.url.path
         let cached: CVPixelBuffer?? = lock.withLock {
@@ -184,8 +212,11 @@ final class FrameRecovery: @unchecked Sendable {
         guard enabled else { return copy }
         lock.withLock {
             stills.removeAll { $0.path == path && $0.alpha == source.alpha && CMTimeCompare($0.time, time) == 0 }
-            stills.append((source.asset, path, time, source.alpha, copy, Date()))
-            if stills.count > maxStills { stills.removeFirst(stills.count - maxStills) }
+            stills.append((source.asset, path, time, source.alpha, copy, copy.map(CVPixelBufferGetDataSize) ?? 0, Date()))
+            var bytes = stills.reduce(0) { $0 + $1.bytes }
+            while bytes > maxStillBytes, stills.count > 1 {
+                bytes -= stills.removeFirst().bytes
+            }
         }
         return copy
     }
@@ -237,13 +268,22 @@ final class FrameRecovery: @unchecked Sendable {
         return copy
     }
 
-    /// Continues an open reader when the wanted time is a little later than
-    /// the last one it returned.
-    private func continueSession(_ source: SourceTrack, to time: CMTime, limit: CMTime) -> CVPixelBuffer? {
+    /// Takes the open reader of `source`'s file out of the list, for one
+    /// ask to use. Under `lock`.
+    private func takeSession(for source: SourceTrack) -> Session? {
         guard let index = sessions.firstIndex(where: { $0.path == source.url.path && $0.asset === source.asset && $0.alpha == source.alpha }) else { return nil }
-        let session = sessions[index]
+        return sessions.remove(at: index)
+    }
+
+    /// Continues an open reader when the wanted time is a little later than
+    /// the last one it returned, and no later than it reads to: a reader
+    /// stopping short of the look-ahead (its range ends at 3 s, the ask
+    /// looks to 3.0005 s) would give the frame before the one starting
+    /// there, unless that's the file's end anyway.
+    private func continueSession(_ session: Session, _ source: SourceTrack, to time: CMTime, limit: CMTime) -> CVPixelBuffer? {
         if CMTimeCompare(limit, session.lastLimit) == 0 { return session.current }
-        guard CMTimeCompare(limit, session.lastLimit) > 0, CMTimeCompare(time, session.end) < 0 else { return nil }
+        let reaches = CMTimeCompare(limit, session.end) < 0 || CMTimeCompare(session.end, source.timeRange.end) >= 0
+        guard CMTimeCompare(limit, session.lastLimit) > 0, CMTimeCompare(time, session.end) < 0, reaches else { return nil }
         while true {
             let sample = session.pending ?? session.output.copyNextSampleBuffer()
             session.pending = nil
@@ -255,14 +295,11 @@ final class FrameRecovery: @unchecked Sendable {
             if let pixels = CMSampleBufferGetImageBuffer(sample) { session.current = pixels }
         }
         session.lastLimit = limit
-        // Most recently used last.
-        sessions.remove(at: index)
-        sessions.append(session)
         return session.current
     }
 
     private func open(_ source: SourceTrack, from start: CMTime, to time: CMTime, limit: CMTime) -> (session: Session, decodedFromStart: Bool)? {
-        readersOpened += 1
+        lock.withLock { readersOpened += 1 }
         guard let reader = try? AVAssetReader(asset: source.asset) else { return nil }
         let end = CMTimeMinimum(source.timeRange.end, CMTimeAdd(time, CMTime(seconds: Self.readAhead, preferredTimescale: 600)))
         reader.timeRange = CMTimeRange(start: start, end: end)
@@ -308,6 +345,7 @@ final class FrameRecovery: @unchecked Sendable {
         return (session, decodedFromStart)
     }
 
+    /// Puts a reader back in the list, most recently used last. Under `lock`.
     private func keep(_ session: Session) {
         if let index = sessions.firstIndex(where: { $0.path == session.path && $0.alpha == session.alpha }) {
             sessions[index].reader.cancelReading()

@@ -90,6 +90,20 @@ final class ZoomUpscalingTests: XCTestCase {
         }
     }
 
+    /// A hold shows the frame a millisecond before its held time
+    /// (`RenderedHold.shownTime`), so the stretch a segment plays starts
+    /// there. From the held time itself, a copy (or a matte) starting on a
+    /// whole second was taken to cover a hold on its first frame, and the
+    /// copy's black before its start was exported.
+    func testAHeldFrameOnACopysFirstSecondIsInsideIt() {
+        var segment = PlannedSegment(clipID: "clip_a", mediaID: "med_screen", role: .picture, timeline: TimeRange(start: .zero, end: t(2)),
+                                     sourceStart: t(5.033), speed: 1, freeze: false)
+        segment.holds = [PlannedHold(timeline: TimeRange(start: .zero, end: t(0.1)), frame: t(5))]
+        let range = ZoomUpscaling.sourceRange(of: segment)
+        XCTAssertEqual(range.start, RenderedHold.shownTime(t(5), projectFrame: FrameRate.fps30.frameDuration))
+        XCTAssertFalse(UpscaleSpan(start: 5, end: 10).contains(range))
+    }
+
     /// Clips cut from one stretch of a take share a copy; one far off gets
     /// its own.
     func testNearbySpansJoin() {

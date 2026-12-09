@@ -114,11 +114,18 @@ Project ──RenderPlanner──▶ RenderPlan (pure)
   when it starts early (`readStart`) or its range starts between two, so
   its pictures are the project's frames: the one showing at the range's
   start goes in at the start, and the sound starts exactly where asked.
-  No picture from the frame cutoff on is written at all, the earlier of
-  the timeline's (`framesEnd`) and the file's own, which a part export
-  times from its start. The check reads to the render's end too,
-  transition tails past the last clip included, and its cache keys a
-  piece by where the frames end when that's inside it.
+  When the next frame starts under half a 600th after the range's start
+  (`--from 1.033` at 30 fps) the two would share the file's first tick, so
+  that next frame goes in at the start instead. No picture from the frame
+  cutoff on is written at all, the earlier of the timeline's (`framesEnd`)
+  and the file's own, which a part export times from its start. A range
+  too short for any frame the file keeps is refused before encoding, with
+  a message saying so. The check reads to the render's end too,
+  transition tails past the last clip included (planned with converted
+  copies of files macOS can't decode, as the export has them), and its
+  cache keys a piece by where the frames end when that's inside it. Its
+  pieces (every 10 s, and the HDR lead-in) are read from project frames,
+  as the export is, so at 29.97 fps they read the same frames.
 - Graphic clips (`.graphic`) with a built-in template, the section card
   (`sectionCard`), are drawn by the compositor like titles. Other graphic
   templates aren't rendered yet: there's no rendered-file contract, and
@@ -763,6 +770,11 @@ why full exports were fine. So:
   too) and keeping the reader open so the next frames continue from it. The
   compositor uses it for frames left out, for any window frame in a grab,
   and whenever AVFoundation hands it no frame for a layer that should show.
+  Held and frozen pictures are kept by file and time, up to 512 MB of
+  them, so nine layers held at once each decode once rather than pushing
+  each other out every frame. Readers are opened and read outside its
+  lock, so the check's four readers don't wait on each other. A held time
+  past a file's end shows its last frame, however short that is.
 - A range export starting inside a window reads from a moment before it and
   drops what comes before the range (the frame showing at the start goes in
   at the start).

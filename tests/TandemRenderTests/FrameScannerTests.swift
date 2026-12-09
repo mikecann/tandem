@@ -176,6 +176,24 @@ final class FrameScannerTests: XCTestCase {
         XCTAssertEqual(QualityCheck.frameProblems(frames, in: project).map(\.start.seconds), [12])
     }
 
+    /// The piece from 10 s at 29.97 fps was read from 10 s itself, off the
+    /// project's frames, so it read the timeline 10 ms before each of them,
+    /// and only one before the end of a timeline ending at 10.015 s: the
+    /// picture at 10 s, not the last frame (10.01 s) an export draws. Every
+    /// piece reads the project's own frames.
+    func testPiecesReadTheProjectsFramesAtNTSCRates() async throws {
+        let media = try TestMedia()
+        try await media.movie("grey.mov", seconds: 11, draw: { _, c in TestMedia.fill(c, 0.5, 0.5, 0.5) })
+        let end = t(10.015)
+        let clip = Clip(id: "clip_g", content: .media(mediaID: "med_g"), start: .zero, duration: end)
+        var project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_g", "grey.mov", seconds: 11)])
+        let ntsc = FrameRate(30000, 1001)
+        project.settings.frameRate = ntsc
+        let frames = try await FrameScanner.scan(RenderContext(project: project, folder: media.projectFolder), ranges: [TimeRange(start: t(9.5), end: end)], width: 128)
+        let first = t(9.5).frameIndex(at: ntsc) + 1
+        XCTAssertEqual(frames.map(\.time), (first...300).map { Time.frames($0, at: ntsc) }, "the frames from 9.5 s to the last, at 10.01 s")
+    }
+
     /// AVFoundation's HDR to SDR conversion settles over a reader's first
     /// frames, so a piece read from its own start began a tenth brighter
     /// than the frame before it: the workbench short (an iPhone's HLG take,

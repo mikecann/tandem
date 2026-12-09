@@ -195,9 +195,13 @@ public final class FrameRenderer: @unchecked Sendable {
     /// Where the frames of `project`'s render end (`RenderPlanner.framesEnd`):
     /// past its last clip while a transition's tail plays on, and short of
     /// a last frame the exported file rounds away. The check reads to
-    /// here, as the privacy check does.
-    public static func framesEnd(of project: Project) -> Time {
-        RenderPlanner.framesEnd(of: RenderPlanner.plan(project, format: nil, assets: nil).duration)
+    /// here, as the privacy check does. Planned with the files the render
+    /// plays, once converted copies are ready: a plan without them leaves
+    /// out a clip macOS can't decode, and with it the tail of a transition
+    /// out of it, which the export draws.
+    public static func framesEnd(of context: RenderContext) async -> Time {
+        let (ready, _) = await ConvertedMedia.prepare(context)
+        return RenderPlanner.framesEnd(of: RenderPlanner.plan(ready.project, format: ready.format, assets: ready.assets).duration)
     }
 
     /// When the last frame of a video `duration` long starts: the latest

@@ -34,6 +34,7 @@ enum RenderEngine {
             for clip in track.clips {
                 var scene = SceneClip(clip: clip, trackIndex: index)
                 scene.frameRate = project.settings.frameRate
+                if !clip.holds.isEmpty { scene.cachedHolds = clip.renderedHolds(rate: project.settings.frameRate) }
                 if let id = clip.mediaID, let item = media[id] {
                     scene.media = item
                     scene.redactions = protections.compactMap { scope in

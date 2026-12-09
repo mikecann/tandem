@@ -333,7 +333,8 @@ public enum PrivacyCheck {
     /// in its own frame, through each clip's layout for it; the frames
     /// `read` returns must be rendered in that format too.
     ///
-    /// `renderedEnd` is where the export ends (`FrameTextReader.renderedEnd`).
+    /// `renderedEnd` is where the export ends (`FrameTextReader.renderedEnd`);
+    /// pass it where there is one.
     /// A stretch that reaches the project's end is read on to there: a
     /// transition plays its outgoing clip for its whole length, past a last
     /// clip shorter than half of it, so the export runs on after the
@@ -351,7 +352,11 @@ public enum PrivacyCheck {
         // Where the export's frames end: on past the project's end while a
         // picture runs on, and short of a last frame the file rounds away
         // (`RenderPlanner.framesEnd`).
-        let rendered = RenderPlanner.framesEnd(of: renderedEnd ?? plan.duration)
+        // Without the export's end, it's planned as though every file
+        // macOS can't decode were converted: a plan leaving one out drops
+        // the tail of a transition out of it, which the export draws once
+        // it is, and reading on past an end is safer than stopping short.
+        let rendered = RenderPlanner.framesEnd(of: renderedEnd ?? RenderPlanner.plan(project, format: format, assets: AssumedConverted()).duration)
         let ranges = TimeRange.union(ranges.map { range in
             let from = max(.zero, Time.frames(range.start.frameIndex(at: rate), at: rate))
             let end: Time
@@ -929,4 +934,14 @@ final class AlphaProbe: @unchecked Sendable {
         if alpha.allSatisfy({ rgba[$0] == 0 }) { return .transparent }
         return .mixed
     }
+}
+
+/// Stands in for analysis that has converted every file macOS can't decode
+/// and made nothing else, to plan where a render's pictures can reach.
+struct AssumedConverted: RenderAssets {
+    func proxyURL(for item: MediaItem) -> URL? { nil }
+    func matteURL(for item: MediaItem) -> URL? { nil }
+    func isolatedVoiceURL(for item: MediaItem) -> URL? { nil }
+    func loudness(for item: MediaItem) -> Loudness? { nil }
+    func convertedURL(for item: MediaItem) -> URL? { URL(fileURLWithPath: "/dev/null") }
 }
