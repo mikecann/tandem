@@ -18,7 +18,9 @@ import Foundation
 public struct Project: Codable, Equatable, Sendable {
     /// 2: a text style field that's set always wins over the preset (see
     /// `LegacyTextStyles`). 3: source-region privacy intent survives edits.
-    public static let currentSchemaVersion = 3
+    /// 4: times are saved exactly (`Time.writtenSeconds`), so 29.97 and 59.94 fps
+    /// cuts reopen where they were.
+    public static let currentSchemaVersion = 4
 
     public var schemaVersion: Int
     public var id: String

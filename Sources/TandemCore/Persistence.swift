@@ -15,6 +15,20 @@ public enum ProjectFile {
         public var project: Project
     }
 
+    /// A decoder for a project file's JSON. A file from schema 4 on saved
+    /// its times exactly, and reads them back exactly; an older one read
+    /// them on the nearest sample (`Time.samplesKey`), so it still does.
+    public static func decoder(for data: Data) -> JSONDecoder {
+        struct Peek: Decodable {
+            struct Schema: Decodable { var schemaVersion: Int? }
+            var project: Schema?
+        }
+        let decoder = JSONDecoder()
+        let schema = (try? JSONDecoder().decode(Peek.self, from: data))?.project?.schemaVersion ?? 1
+        decoder.userInfo[Time.samplesKey] = schema < Time.exactSchemaVersion
+        return decoder
+    }
+
     public static func encoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -23,7 +37,7 @@ public enum ProjectFile {
 
     public static func load(from url: URL) throws -> (project: Project, revision: Int) {
         let data = try Data(contentsOf: url)
-        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        let envelope = try decoder(for: data).decode(Envelope.self, from: data)
         let migrated = try migrate(envelope.project, sourceFolder: url.deletingLastPathComponent())
         return (migrated, envelope.revision)
     }
@@ -221,11 +235,33 @@ public final class ProjectJournal: @unchecked Sendable {
     public func entries(after revision: Int) -> [Entry] {
         queue.sync {
             guard let data = try? Data(contentsOf: url) else { return [] }
+            struct Header: Decodable { var schemaVersion: Int? }
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             return data.split(separator: 0x0A).compactMap { line in
-                try? decoder.decode(Entry.self, from: Data(line))
+                // Each entry's times are read the way its own build wrote
+                // them: a journal from before an update holds older entries.
+                let line = Data(line)
+                let schema = (try? JSONDecoder().decode(Header.self, from: line))?.schemaVersion ?? 1
+                decoder.userInfo[Time.samplesKey] = schema < Time.exactSchemaVersion
+                return try? decoder.decode(Entry.self, from: line)
             }.filter { $0.revision > revision }
+        }
+    }
+
+    /// The first entry newer than `revision` that a newer Tandem wrote, by
+    /// the schema each line names, whether or not the rest of it decodes.
+    public func newerEntry(after revision: Int) -> (revision: Int, schema: Int)? {
+        queue.sync {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            struct Header: Decodable { var revision: Int; var schemaVersion: Int? }
+            let decoder = JSONDecoder()
+            for line in data.split(separator: 0x0A) {
+                guard let header = try? decoder.decode(Header.self, from: Data(line)), header.revision > revision,
+                      let schema = header.schemaVersion, schema > Project.currentSchemaVersion else { continue }
+                return (header.revision, schema)
+            }
+            return nil
         }
     }
 
@@ -295,11 +331,22 @@ public final class ProjectJournal: @unchecked Sendable {
         project: Project, revision: Int, sourceFolder: URL? = nil,
         replayed: ((_ entry: Entry, _ before: Project, _ after: Project) -> Void)? = nil
     ) throws -> (project: Project, revision: Int)? {
+        // A newer Tandem's edit could mean something this one doesn't do,
+        // or not decode here at all and be skipped; better to stop than
+        // replay around it and lose it at the next save.
+        if let newer = newerEntry(after: revision) {
+            throw EditError.invalid("Recovery stopped at edit \(newer.revision): a newer Tandem (schema \(newer.schema)) made it. Open the project in that Tandem. Your saved project and journal are unchanged.")
+        }
         let pending = entries(after: revision)
         guard !pending.isEmpty else { return nil }
         var current = project
         var currentRevision = revision
         for entry in pending {
+            // Also checked per entry, in case a newer Tandem appended
+            // between the scan above and this read.
+            if let schema = entry.schemaVersion, schema > Project.currentSchemaVersion {
+                throw EditError.invalid("Recovery stopped at edit \(entry.revision): a newer Tandem (schema \(schema)) made it. Open the project in that Tandem. Your saved project and journal are unchanged.")
+            }
             if let snapshot = entry.snapshot {
                 // A snapshot carries its own schema version.
                 let before = current
@@ -309,7 +356,11 @@ public final class ProjectJournal: @unchecked Sendable {
                 var context = EditContext(seed: entry.seed ?? 0, sourceFolder: sourceFolder)
                 var working = current
                 do {
-                    try Editing.apply(batch, to: &working, context: &context)
+                    // An older Tandem read the times in this edit's merge
+                    // patches on samples; replay it the same way.
+                    try Time.$readsOnSamples.withValue((entry.schemaVersion ?? 1) < Time.exactSchemaVersion) {
+                        try Editing.apply(batch, to: &working, context: &context)
+                    }
                     // An older Tandem wrote full styles where it meant
                     // "the preset's". Every edit before this one was that
                     // older Tandem's too, so the whole project reads its way.

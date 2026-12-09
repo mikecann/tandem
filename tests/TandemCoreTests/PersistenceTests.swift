@@ -179,17 +179,13 @@ final class BackupPolicyTests: XCTestCase {
 }
 
 final class NTSCReopenTests: XCTestCase {
-    /// Known bug, found by the timeline property tests, left open on
-    /// purpose. An NTSC frame isn't a whole number of 48 kHz samples, and
-    /// times read back on the nearest sample, so a clip cut on frames in a
-    /// 59.94 fps project can read back ending a sample either side of where
-    /// the next one starts. An overlap is tidied by the next edit. A gap
-    /// under a transition fails validation ("joins clips that don't meet"),
-    /// so every edit after reopening is refused until the transition is
-    /// removed. Saving lengths differently, or closing the gap on read, each
-    /// broke journal replay, legacy privacy migration or media-end checks
-    /// in cross-lab review, so the fix needs its own design. This fails
-    /// loudly once it's fixed, so the expectation can come off.
+    /// Found by the timeline property tests. An NTSC frame isn't a whole
+    /// number of 48 kHz samples, and times used to read back on the nearest
+    /// sample, so a clip cut on frames in a 59.94 fps project read back
+    /// ending a sample either side of where the next one starts. Under a
+    /// transition that gap failed validation ("joins clips that don't
+    /// meet"), and every edit after reopening was refused. Times off the
+    /// sample grid are now saved exactly (`Time.writtenSeconds`).
     func testClipsCutOnNTSCFramesMeetAfterReopening() throws {
         let rate = FrameRate(60000, 1001)
         func saved(_ time: Time) -> Time { Time(seconds: (time.seconds * 1_000_000).rounded() / 1_000_000) }
@@ -208,31 +204,17 @@ final class NTSCReopenTests: XCTestCase {
             try c.run("Dissolve", .addTransition(trackID: screen.id, transition: Transition(type: .dissolve, duration: Time.frames(6, at: rate), fromClipID: screen.clips[0].id, toClipID: screen.clips[1].id)))
 
             let data = try ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: c.project))
-            let reopened = try JSONDecoder().decode(ProjectFile.Envelope.self, from: data).project
+            let reopened = try ProjectFile.decoder(for: data).decode(ProjectFile.Envelope.self, from: data).project
             let clips = try XCTUnwrap(reopened.track(named: "Screen")?.clips)
-            let again = try JSONDecoder().decode(ProjectFile.Envelope.self, from: ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: reopened))).project
+            let againData = try ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: reopened))
+            let again = try ProjectFile.decoder(for: againData).decode(ProjectFile.Envelope.self, from: againData).project
             XCTAssertEqual(again, reopened, "a second save changes nothing")
             let next = ProjectCoordinator(project: reopened)
-            // Only these, in the gap case, are expected to fail, each on its
-            // own, so anything else going wrong still fails the test.
-            // Only the failure each check expects, so a different one shows.
-            func known(_ expected: String = "don't meet", _ check: () -> Void) {
-                guard (start, cut) == gap else { return check() }
-                let options = XCTExpectedFailure.Options()
-                options.issueMatcher = { $0.compactDescription.contains(expected) }
-                XCTExpectFailure("Known: an NTSC cut under a transition reads back with a sample's gap", options: options, failingBlock: check)
-            }
-            // An overlap reads back invalid until the next edit tidies it,
-            // as it always has; a gap is the known bug.
-            if (start, cut) == gap {
-                known { assertValid(reopened) }
-                known("is not equal to") { XCTAssertEqual(clips[0].end, clips[1].start) }
-            }
-            let edited = Result { try next.run("Edit after reopening", .addMarker(marker: Marker(time: t(5), name: "Still editable"))) }
-            known { if case .failure(let error) = edited { XCTFail("the next edit was refused: \(error)") } }
-            // And refused for the known reason, not some other.
-            if case .failure(let error) = edited { XCTAssertTrue("\(error)".contains("don't meet"), "\(error)") }
-            known { assertValid(next.project) }
+            XCTAssertEqual(reopened, c.project, "reopens exactly as saved")
+            assertValid(reopened)
+            XCTAssertEqual(clips[0].end, clips[1].start)
+            XCTAssertNoThrow(try next.run("Edit after reopening", .addMarker(marker: Marker(time: t(5), name: "Still editable"))))
+            assertValid(next.project)
         }
     }
 }
