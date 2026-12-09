@@ -32,7 +32,9 @@ struct CheckCache: Sendable {
     /// transition's tail past the last clip.
     /// 6: pieces are read from project frames (`FrameScanner`), where 5's
     /// could hold pictures between them at 29.97 fps.
-    static let version = 6
+    /// 7: a cutout whose older matte stretch misses a held frame keeps its
+    /// subject over the hold, where 6's pieces could have it vanish.
+    static let version = 7
     /// The newest pieces are kept up to this many bytes.
     static let sizeLimit: Int64 = 256 * 1024 * 1024
 
