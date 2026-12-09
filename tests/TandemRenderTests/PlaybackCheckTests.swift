@@ -475,21 +475,18 @@ final class PlaybackCheckTests: XCTestCase {
     static let sourceTolerance = 8.0
 
     /// Seeds that fail for bugs this check found and that aren't fixed
-    /// yet (9 Dec 2026), skipped unless replayed with TANDEM_PLAYBACK_SEED.
-    /// Take a seed out once its bug is fixed. Other seeds fail the same
-    /// ways in deep runs until then. One kind left:
-    ///
-    /// - A transition longer than the clips either side, reaching back
-    ///   before 0: the incoming clip isn't drawn at frame 0 in any path.
-    static let knownFailures: [UInt64: String] = [
-        // A 0.84 s slide or dissolve between clips of 0.14 and 0.2 s.
-        9: "a transition longer than the clips either side, reaching back before 0: the incoming clip isn't drawn at frame 0 in any path (a dissolve fades to black instead), and the privacy reader gets no picture from it"
-    ]
+    /// yet, skipped unless replayed with TANDEM_PLAYBACK_SEED. Take a seed
+    /// out once its bug is fixed, with what it was in the commit. None now:
+    /// the first runs' seeds (1, 3, 5, 9, 12, 33, 44, 53, 56, 60) were held
+    /// frames and speed changes showing another frame of the file in
+    /// exports and the check, a timeline ending under a millisecond past a
+    /// frame, and a transition reaching back before 0.
+    static let knownFailures: [UInt64: String] = [:]
 
     func testEveryPathDrawsRandomTimelinesAlike() async throws {
         let env = ProcessInfo.processInfo.environment
         let deep = env["TANDEM_PLAYBACK_SEEDS"] != nil
-        // From 13, past the known failures above. Fewer on CI: a seed takes
+        // From 13, past the first runs' failures (above). Fewer on CI: a seed takes
         // 5 to 40 s on a Mac and a few times that on a shared runner.
         let seeds = playbackSeeds(base: 13, count: env["CI"] == "true" ? 2 : 6)
         let media = try TestMedia()

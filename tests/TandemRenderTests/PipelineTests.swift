@@ -80,6 +80,27 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(Array(read[13...19]), [13, 14, 14, 14, 14, 18, 19], "read")
     }
 
+    /// A dissolve longer than twice the clip before it (trimmed after the
+    /// dissolve went on) starts before the timeline does. At 0 it's a
+    /// third of the way through, so the incoming clip is a third of the
+    /// picture. It went missing there, and the dissolve came from black.
+    func testADissolveReachingBackBeforeTheStartDrawsTheIncomingClip() async throws {
+        let media = try TestMedia()
+        try await media.movie("red.mov", seconds: 2, draw: { TestMedia.fill($1, 1, 0, 0) })
+        try await media.movie("green.mov", seconds: 2, draw: { TestMedia.fill($1, 0, 1, 0) })
+        let a = Clip(id: "clip_a", content: .media(mediaID: "med_r"), start: .zero, duration: t(0.14), sourceStart: t(1))
+        let b = Clip(id: "clip_b", content: .media(mediaID: "med_g"), start: t(0.14), duration: t(0.2), sourceStart: t(1))
+        let dissolve = Transition(type: .dissolve, duration: t(0.84), fromClipID: "clip_a", toClipID: "clip_b")
+        let project = smallProject(
+            video: [Track(kind: .video, name: "V1", clips: [a, b], transitions: [dissolve])],
+            media: [media.item("med_r", "red.mov", seconds: 2), media.item("med_g", "green.mov", seconds: 2)]
+        )
+        let context = RenderContext(project: project, folder: media.projectFolder)
+        let built = try await CompositionAssembler.build(context)
+        XCTAssertFalse(built.warnings.contains { $0.contains("Couldn't place") }, "\(built.warnings)")
+        assertColor(try await grab(context, 0)[160, 90], [170, 85, 0], tolerance: 12)
+    }
+
     func testFrameGrabsAreExact() async throws {
         let media = try TestMedia()
         try await indexMovie(media)

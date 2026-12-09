@@ -349,6 +349,28 @@ final class RenderPlanTests: XCTestCase {
         XCTAssertEqual(RenderPlanner.end(of: t(0.0007), rate: rate), t(0.0007))
     }
 
+    /// A transition longer than twice the clip before it (a clip trimmed
+    /// after the transition went on) plays its incoming clip from before
+    /// the timeline starts. Nothing is placed before 0: the incoming clip
+    /// starts there, that far into its head, and the transition plays as
+    /// far through as it is by then.
+    func testATransitionReachingBackBeforeTheStartPlacesNothingBeforeIt() throws {
+        let a = mediaClip("clip_a", "med_cam", start: 0, duration: 0.14, source: 10)
+        let b = mediaClip("clip_b", "med_cam", start: 0.14, duration: 0.2, source: 30, speed: 2)
+        let dissolve = Transition(id: "tr_x", type: .dissolve, duration: t(0.84), fromClipID: "clip_a", toClipID: "clip_b")
+        let plan = RenderPlanner.plan(project(video: [Track(kind: .video, name: "V1", clips: [a, b], transitions: [dissolve])]), format: nil, assets: nil)
+        XCTAssertTrue(plan.videoSegments.allSatisfy { $0.timeline.start >= .zero }, "\(plan.videoSegments.map(\.timeline))")
+        let incoming = try XCTUnwrap(plan.videoSegments.first { $0.clipID == "clip_b" })
+        XCTAssertEqual(incoming.timeline.start, .zero)
+        XCTAssertEqual(incoming.sourceStart, t(30) - t(0.14).scaled(by: 2), "0.14 s into its head, at 2x")
+        let first = try XCTUnwrap(plan.instructions.first)
+        XCTAssertEqual(first.range.start, .zero)
+        guard case .transition(let ref, let from, let to)? = first.stack.first else { return XCTFail("the dissolve plays from the start: \(first.stack)") }
+        XCTAssertEqual(ref.window.start, t(0.14) - t(0.42), "the window is the transition's own, before 0 and all")
+        XCTAssertEqual(from?.clipIDs, ["clip_a"])
+        XCTAssertEqual(to?.clipIDs, ["clip_b"])
+    }
+
     /// At a cut a hair after a frame (1.267 s, as Tandem prints frame 38
     /// at 30 fps), the next clip has that frame to itself. The one before
     /// drew under it too, which shows round a PiP or a cutout: one frame

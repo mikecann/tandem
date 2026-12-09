@@ -79,6 +79,8 @@ Project ──RenderPlanner──▶ RenderPlan (pure)
   on the tracks at all; a held clip's track plays straight through its
   holds. As a stretched slice of one sample, readers and the player picked
   different frames from it, and kept showing it for frames after the hold.
+- Nothing is placed before 0: a transition longer than twice the clip
+  before it plays its incoming clip from there, that far into its head.
 - Instructions split at every visible clip edge and transition edge.
 - Edges of clips on video tracks, and of transitions, within a millisecond of a frame
   boundary are moved onto it (`RenderPlanner.onFrames`): a start to the

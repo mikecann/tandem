@@ -256,7 +256,13 @@ enum RenderPlanner {
                 if let next = cutTo[clip.id], next > visible.start, next < visible.end {
                     visible = TimeRange(start: visible.start, end: next)
                 }
-                visible = endingBy(end, visible)
+                // Nothing before the timeline's start is drawn, and a
+                // composition track can't hold anything there. A transition
+                // longer than twice the clip before it (one trimmed after
+                // the transition went on) plays its incoming clip from
+                // before 0, and placed from there that clip went missing,
+                // so a dissolve at the start faded from black.
+                visible = endingBy(end, TimeRange(start: max(visible.start, .zero), end: visible.end))
                 // Within the millisecond the timeline's end moved back over.
                 guard !visible.isEmpty else { continue }
                 // What it plays before its start, after moving onto frames.
@@ -376,8 +382,9 @@ enum RenderPlanner {
                 if !clip.freezeFrame {
                     head = min(head, Time(seconds: max(0, clip.sourceStart.seconds) / clip.speed))
                 }
-                // Not on through the millisecond the timeline's end moved
-                // back over, as pictures (above).
+                // Not before the timeline starts, nor on through the
+                // millisecond its end moved back over, as pictures (above).
+                head = min(head, clip.start)
                 let timeline = endingBy(end, TimeRange(start: clip.start - head, end: clip.end + tail))
                 guard !timeline.isEmpty else { continue }
                 let headWindow = trackWindows.first { $0.transition.toClipID == clip.id }?.window
