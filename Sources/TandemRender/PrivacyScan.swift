@@ -347,9 +347,14 @@ public enum PrivacyCheck {
         let look = Look(probe: probe, format: format, plan: RenderPlanner.plan(project, format: format, assets: nil))
         let rate = project.settings.frameRate
         let step = rate.frameDuration
+        // Where the export ends: on past the project's end while a picture
+        // runs on, or back on the frame it ends under a millisecond past
+        // (`RenderPlanner.end(of:rate:)`), whose sliver isn't a frame.
+        let rendered = renderedEnd ?? RenderPlanner.end(of: project.duration, rate: rate)
         let ranges = TimeRange.union(ranges.map { range in
             let from = max(.zero, Time.frames(range.start.frameIndex(at: rate), at: rate))
-            let end = range.end >= project.duration ? max(range.end, renderedEnd ?? .zero) : range.end
+            let end: Time
+            if range.end > project.duration { end = max(range.end, rendered) } else if range.end == project.duration { end = rendered } else { end = min(range.end, rendered) }
             let to = Time.frames((end + step - Time(flicks: 1)).frameIndex(at: rate), at: rate)
             return TimeRange(start: from, end: max(from, to))
         })

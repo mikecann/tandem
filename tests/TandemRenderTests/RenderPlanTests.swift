@@ -302,9 +302,11 @@ final class RenderPlanTests: XCTestCase {
         }
     }
 
-    /// An end only moves later: one a hair after a frame still covers that
-    /// frame, so the last clip of the timeline keeps its last frame, and
-    /// at a cut the next clip, moved back onto the frame, has it.
+    /// A clip's end only moves later: at a cut a hair after a frame, the
+    /// next clip, moved back onto the frame, has it, and nothing is left
+    /// uncovered. Where nothing follows, it's the timeline's end that's a
+    /// hair after the frame, and that moves back onto it
+    /// (`RenderPlanner.end(of:rate:)`): the sliver past it isn't a frame.
     func testAnEndJustAfterAFrameKeepsIt() throws {
         let rate = FrameRate(30000, 1001)
         let frame = Time.frames(1173, at: rate)
@@ -313,13 +315,38 @@ final class RenderPlanTests: XCTestCase {
         var p = project(video: [Track(kind: .video, name: "Camera", clips: [a])])
         p.settings.frameRate = rate
         var plan = RenderPlanner.plan(p, format: nil, assets: nil)
-        XCTAssertEqual(plan.videoSegments.first?.timeline.end, a.end)
-        XCTAssertEqual(try XCTUnwrap(plan.instructions.first { $0.range.contains(frame) }).stack.flatMap(\.clipIDs), ["clip_a"])
+        XCTAssertEqual(plan.duration, frame, "the timeline ends on frame 1173")
+        XCTAssertEqual(plan.videoSegments.first?.timeline.end, frame)
+        XCTAssertEqual(plan.instructions.last?.range.end, frame)
 
         let b = mediaClip("clip_b", "med_cam", start: a.end.seconds, duration: 1, source: 30)
         p.videoTracks[0].clips.append(b)
         plan = RenderPlanner.plan(p, format: nil, assets: nil)
         XCTAssertEqual(try XCTUnwrap(plan.instructions.first { $0.range.contains(frame) }).stack.flatMap(\.clipIDs).last, "clip_b")
+    }
+
+    /// A timeline ending under a millisecond past a frame ends on it, for
+    /// its pictures, transitions and sound alike, so the export (which
+    /// can't keep the sliver) and every reader have the same frames. One
+    /// 1.5 ms past keeps its last part frame, as one 14 ms past does.
+    func testATimelineEndingUnderAMillisecondPastAFrameEndsOnIt() throws {
+        let rate = FrameRate.fps25
+        let frame = Time.frames(26, at: rate)
+        for (over, end) in [(0.0007, frame), (0.0015, frame + t(0.0015)), (-0.0007, frame)] {
+            let clip = mediaClip("clip_a", "med_cam", start: 0, duration: 1.04 + over, source: 0)
+            let sound = mediaClip("clip_s", "med_music", start: 0, duration: 1.04 + over, source: 0)
+            let fade = Transition(id: "tr_f", type: .fadeToBlack, duration: t(0.2), fromClipID: "clip_a", toClipID: nil)
+            var p = project(video: [Track(kind: .video, name: "V1", clips: [clip], transitions: [fade])], audio: [Track(kind: .audio, name: "A1", clips: [sound])])
+            p.settings.frameRate = rate
+            let plan = RenderPlanner.plan(p, format: nil, assets: nil)
+            XCTAssertEqual(plan.duration, end, "\(over) s past")
+            XCTAssertEqual(plan.videoSegments.map(\.timeline.end), [end], "\(over) s past")
+            XCTAssertEqual(plan.audioSegments.map(\.timeline.end), [min(sound.end, end)], "\(over) s past: sound isn't moved onto frames, only cut")
+            XCTAssertEqual(plan.instructions.last?.range.end, end, "\(over) s past")
+            XCTAssertEqual(FrameRenderer.lastFrameStart(before: plan.duration, rate: rate), over > 0.001 ? frame : frame - rate.frameDuration)
+        }
+        // A timeline that's all sliver keeps it.
+        XCTAssertEqual(RenderPlanner.end(of: t(0.0007), rate: rate), t(0.0007))
     }
 
     /// At a cut a hair after a frame (1.267 s, as Tandem prints frame 38

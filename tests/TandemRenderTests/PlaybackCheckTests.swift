@@ -477,21 +477,11 @@ final class PlaybackCheckTests: XCTestCase {
     /// Seeds that fail for bugs this check found and that aren't fixed
     /// yet (9 Dec 2026), skipped unless replayed with TANDEM_PLAYBACK_SEED.
     /// Take a seed out once its bug is fixed. Other seeds fail the same
-    /// ways in deep runs until then. Two kinds left:
+    /// ways in deep runs until then. One kind left:
     ///
-    /// - A timeline ending under a millisecond past a frame: the export
-    ///   leaves out that sliver of a last frame, while the player and both
-    ///   check readers have it. `RenderPlanner.onFrames` only moves an end
-    ///   later onto a frame.
     /// - A transition longer than the clips either side, reaching back
     ///   before 0: the incoming clip isn't drawn at frame 0 in any path.
     static let knownFailures: [UInt64: String] = [
-        // One clip from 0 to 1.0407 s at 25 fps is enough.
-        5: "a timeline ending 0.7 ms past a frame (1.0407 s at 25 fps): the export writes 26 frames, the check and the privacy check read 27",
-        // Shrunk: a 0.5x freeze from 0.0334 to 0.0674 s at 29.97 fps.
-        44: "a timeline ending 0.7 ms past a frame (0.0674 s at 29.97 fps): the export writes 2 frames, the check and the privacy check read 3",
-        56: "a timeline ending 0.7 ms past a frame (5.0007 s at 25 fps): the export writes 125 frames, the readers 126",
-        60: "a timeline ending 0.7 ms past a frame (4.134 s at 30 fps): the export writes 124 frames, the readers 125",
         // A 0.84 s slide or dissolve between clips of 0.14 and 0.2 s.
         9: "a transition longer than the clips either side, reaching back before 0: the incoming clip isn't drawn at frame 0 in any path (a dissolve fades to black instead), and the privacy reader gets no picture from it"
     ]
@@ -743,10 +733,21 @@ final class PlaybackCheckTests: XCTestCase {
         // an SDR file fills the frame on its own (no transition, and away
         // from any picture in picture), the still has to show the colours
         // the file was drawn with, as its own decode does (`MixedHDRColourTests`).
+        // The main track's clip at a frame as the plan draws it, not by the
+        // clips' own times: at a cut under a millisecond past a frame, the
+        // next clip has that frame (`RenderPlanner.onFrames`).
+        let plan = RenderPlanner.plan(project, format: nil, assets: nil)
+        func mainClip(at time: Time) -> Clip? {
+            guard let instruction = plan.instructions.first(where: { $0.range.contains(time) }) else { return nil }
+            for case .layer(let ref) in instruction.stack where ref.trackIndex == 0 {
+                return timeline.main.first { $0.id == ref.clipID }
+            }
+            return nil
+        }
         for frame in frames {
             let time = Time.frames(Int64(frame), at: rate)
             guard let look = still[frame], let rgb = look.rgb,
-                  let clip = timeline.main.first(where: { $0.range.contains(time) }),
+                  let clip = mainClip(at: time),
                   let file = timeline.library.files.first(where: { $0.id == clip.mediaID }), !file.hlg,
                   !timeline.inTransition(time) else { continue }
             let covered = subjects(frame).dropFirst().map(\.rect)

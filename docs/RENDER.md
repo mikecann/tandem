@@ -89,6 +89,12 @@ Project ──RenderPlanner──▶ RenderPlan (pure)
   clip ending a sample before the frame and the next starting a sample
   after. Nothing covered the frame and it drew black (the Abstract talk
   Shorts, Nov 2026).
+- The timeline's own end moves onto the frame it's within a millisecond of,
+  either side (`RenderPlanner.end(of:rate:)`), and clips, transitions and
+  sound running on under a millisecond past it stop there. A sliver of a
+  last frame that short rounded away in the export's file (600ths of a
+  second) while the check and privacy readers still read it. A part frame
+  longer than that (14 ms, 1.5 ms) is kept, in every path.
 - Graphic clips (`.graphic`) with a built-in template, the section card
   (`sectionCard`), are drawn by the compositor like titles. Other graphic
   templates aren't rendered yet: there's no rendered-file contract, and
