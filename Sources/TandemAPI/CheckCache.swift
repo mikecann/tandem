@@ -30,7 +30,9 @@ struct CheckCache: Sendable {
     /// its incoming clip, a sliver the exported file rounds away at the end
     /// isn't read (`RenderPlanner.framesEnd`), and the check reads a
     /// transition's tail past the last clip.
-    static let version = 5
+    /// 6: pieces are read from project frames (`FrameScanner`), where 5's
+    /// could hold pictures between them at 29.97 fps.
+    static let version = 6
     /// The newest pieces are kept up to this many bytes.
     static let sizeLimit: Int64 = 256 * 1024 * 1024
 

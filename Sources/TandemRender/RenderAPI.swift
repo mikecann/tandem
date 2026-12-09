@@ -192,6 +192,13 @@ public final class FrameRenderer: @unchecked Sendable {
         return image
     }
 
+    /// Lets go of the held and frozen pictures kept for drawing
+    /// (`FrameRecovery`), and its open readers: when the last project
+    /// closes, they're only memory.
+    public static func releaseCachedFrames() {
+        FrameRecovery.shared.reset()
+    }
+
     /// Where the frames of `project`'s render end (`RenderPlanner.framesEnd`):
     /// past its last clip while a transition's tail plays on, and short of
     /// a last frame the exported file rounds away. The check reads to

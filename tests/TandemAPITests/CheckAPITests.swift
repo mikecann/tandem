@@ -181,6 +181,17 @@ final class CheckAPITests: XCTestCase {
         XCTAssertEqual(scans.last?.ranges, [TimeRange(start: t(50), end: t(60))])
     }
 
+    /// A check from between two frames scans from the frame showing at
+    /// its start, which the cache's piece keeps: from 50.01 s, the frame at
+    /// 50 s was read and then dropped as outside the piece.
+    func testACheckFromBetweenFramesKeepsTheFrameShowingAtItsStart() async throws {
+        let renderer = FakeRenderer()
+        let h = try ServiceHarness(renderer: renderer)
+        defer { h.close() }
+        _ = try await CheckRequest(from: t(50.01), to: t(50.5)).run(on: h.service, context: h.context)
+        XCTAssertEqual(renderer.scans.all.filter { !$0.screen }.last?.ranges.first?.start, t(50))
+    }
+
     func testCachedFramesReadBackExactly() throws {
         let frames = [
             FrameStats(time: t(1.5), luma: 0.123456789, brightestTile: 0.9, flatGreen: 0.01, flatWhite: 0.2, thumbnail: [1, 2, 3, 4], columns: 2, scanlines: [9, 8, 7]),

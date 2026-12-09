@@ -288,11 +288,23 @@ enum RenderPlanner {
                 if let cutout = clip.video?.cutout, cutout.enabled {
                     // While a long take is matted, a clip is cut out as soon
                     // as the stretch it plays is (`MatteSpans`).
-                    let played = ZoomUpscaling.sourceRange(of: picture)
+                    var matte = picture
+                    matte.role = .matte
+                    matte.alpha = false
+                    // A stretch made before the matte job took holds in
+                    // (`MatteSpans.span`) can miss a held frame from
+                    // outside what the clip plays. It still mattes the clip:
+                    // its holds show the matte of the frame playing under
+                    // them, rather than the whole clip going uncut until the
+                    // file's matte is done.
+                    if !matte.holds.isEmpty, assets?.matteURL(for: item, cutout: cutout, covering: ZoomUpscaling.sourceRange(of: matte)) == nil {
+                        var bare = matte
+                        bare.holds = []
+                        let plays = ZoomUpscaling.sourceRange(of: bare)
+                        if assets?.matteURL(for: item, cutout: cutout, covering: plays) != nil { matte = bare }
+                    }
+                    let played = ZoomUpscaling.sourceRange(of: matte)
                     if assets?.matteURL(for: item, cutout: cutout, covering: played) != nil {
-                        var matte = picture
-                        matte.role = .matte
-                        matte.alpha = false
                         videoSegments.append(matte)
                         if assets?.matteIsStandIn(for: item, cutout: cutout, covering: played) == true {
                             warnings.add("The cutout matte for \(item.path) is still being remade with the clean plate; this uses the one before it.")

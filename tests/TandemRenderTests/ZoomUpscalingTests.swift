@@ -104,6 +104,24 @@ final class ZoomUpscalingTests: XCTestCase {
         XCTAssertFalse(UpscaleSpan(start: 5, end: 10).contains(range))
     }
 
+    /// A recording whose video starts at 0.1 s, its sound first: a hold of
+    /// its first frame shows 0.099 s, where the file (and the privacy
+    /// check) shows its first picture. A copy from 0 s covers 0.099 s but
+    /// holds black there, so that segment plays the original.
+    func testAPictureBeforeTheFilesVideoStartsPlaysTheOriginal() {
+        var segment = PlannedSegment(clipID: "clip_screen", mediaID: "med_screen", role: .picture, timeline: TimeRange(start: .zero, end: t(2)),
+                                     sourceStart: t(0.1333), speed: 1, freeze: false)
+        segment.holds = [PlannedHold(timeline: TimeRange(start: .zero, end: t(0.0333)), frame: t(0.1))]
+        let assets = FakeAssets()
+        assets.upscaled["med_screen"] = [(UpscaleSpan(start: 0, end: 4), URL(fileURLWithPath: "/tmp/copy-0-4.mov"))]
+        let project = Project(name: "Zoom", settings: ProjectSettings(width: 3840, height: 2160, frameRate: .fps30), media: [screen()], videoTracks: [], audioTracks: [])
+        var context = RenderContext(project: project, folder: ProjectFolder(root: FileManager.default.temporaryDirectory), assets: assets)
+        context.upscalesZooms = true
+        let zoomed = clip(scale: 1.8)
+        XCTAssertNotNil(ZoomUpscaling.copy(for: segment, clip: zoomed, item: screen(), context: context, pictureStart: .zero))
+        XCTAssertNil(ZoomUpscaling.copy(for: segment, clip: zoomed, item: screen(), context: context, pictureStart: t(0.1)))
+    }
+
     /// Clips cut from one stretch of a take share a copy; one far off gets
     /// its own.
     func testNearbySpansJoin() {

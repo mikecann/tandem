@@ -771,10 +771,14 @@ why full exports were fine. So:
   compositor uses it for frames left out, for any window frame in a grab,
   and whenever AVFoundation hands it no frame for a layer that should show.
   Held and frozen pictures are kept by file and time, up to 512 MB of
-  them, so nine layers held at once each decode once rather than pushing
-  each other out every frame. Readers are opened and read outside its
-  lock, so the check's four readers don't wait on each other. A held time
-  past a file's end shows its last frame, however short that is.
+  them (and at most 256), so nine layers held at once each decode once
+  rather than pushing each other out every frame, and one asked for by
+  several frames at once is decoded once. Several readers of one file are
+  kept at different places, and readers are opened, read and closed
+  outside its lock, so the check's four readers don't wait on each other.
+  It lets everything go when memory runs short and when the last project
+  closes. A held time past a file's end shows its last frame, however
+  short that is.
 - A range export starting inside a window reads from a moment before it and
   drops what comes before the range (the frame showing at the start goes in
   at the start).

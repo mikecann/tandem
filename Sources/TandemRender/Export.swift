@@ -137,6 +137,18 @@ final class ExportPipeline: @unchecked Sendable {
         renderContext.upscalesZooms = true
         let (ready, converted) = await timed("convert") { await ConvertedMedia.prepare(renderContext, priority: waiting ? .interactive : .timeline) }
         var notes = converted
+        // A range too short to hold a frame of the video (under half a
+        // 600th of a second, or inside the sliver of a last frame the file
+        // rounds away) is refused before anything is made for it (zoom
+        // copies), not after the encoder found it had nothing to write.
+        // The plan's end is the built composition's.
+        if !audioOnly {
+            let duration = RenderPlanner.plan(ready.project, format: ready.format, assets: ready.assets).duration
+            let range = exportRange(duration)
+            if range.duration > .zero, !Self.pictureTimes(from: range.start, range: range, duration: duration, rate: context.project.settings.frameRate).writes {
+                throw RenderError.export("\(range.start) to \(range.end) is too short to hold a frame of the video. Export a longer stretch, or just its sound.")
+            }
+        }
         // Sharpened copies for zooms into screen recordings: the first half
         // of the bar when any are missing, as they take a while.
         // A sound-only export draws no frames.
@@ -154,13 +166,6 @@ final class ExportPipeline: @unchecked Sendable {
         let audioTracks = try await built.composition.loadTracks(withMediaType: .audio)
         let videoTracks = try await built.composition.loadTracks(withMediaType: .video)
         let fps = context.project.settings.frameRate
-        // A range too short to hold a frame of the video (under half a
-        // 600th of a second, or inside the sliver of a last frame the file
-        // rounds away) is refused here, not after the encoder found it
-        // had nothing to write.
-        if !audioOnly, !Self.pictureTimes(from: range.start, range: range, duration: built.duration, rate: fps).writes {
-            throw RenderError.export("\(range.start) to \(range.end) is too short to hold a frame of the video. Export a longer stretch, or just its sound.")
-        }
 
         // Loudness passes take the first tenth of the progress bar.
         var gainDB = 0.0
@@ -341,7 +346,8 @@ final class ExportPipeline: @unchecked Sendable {
     /// little earlier if a layer's file is on leading frames AVFoundation
     /// can't seek to there (a reader starting on them stalls), or a layer is
     /// partway through a held frame (see `heldFrameStart`). The frames in
-    /// between are read and dropped.
+    /// between are read and dropped. A start it moves is on a project
+    /// frame.
     static func readStart(_ start: Time, composition: AVComposition, instructions: [any AVVideoCompositionInstructionProtocol]) -> Time {
         var time = start
         for _ in 0..<8 {
@@ -373,7 +379,12 @@ final class ExportPipeline: @unchecked Sendable {
                 }
             }
             if earliest >= time { break }
-            time = max(.zero, earliest)
+            // On a project frame, as reading starts (a reader's frames step
+            // on from its start), and checked again there: moved onto a
+            // frame only afterwards, a start backed up to an edge between
+            // frames (a held frame starting at 5 s at 29.97 fps) went back
+            // into the held frame or leading frames before that edge.
+            time = onFrame(earliest, step: instruction.scene.frameDuration)
         }
         return time
     }

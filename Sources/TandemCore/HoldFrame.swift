@@ -26,6 +26,22 @@ extension RenderedHold {
     public static func shownTime(_ frame: Time, projectFrame: Time) -> Time {
         frame - min(Time(seconds: 0.001), projectFrame)
     }
+
+    /// The file's media time a picture needs: what it plays, and the time
+    /// each frame held over it (`frames`, held times) shows. A hold can be
+    /// from before the stretch (a hold on a clip's first frame shows the
+    /// file's frame before it, and a trimmed head leaves it further out),
+    /// and it shows the frame a millisecond before its held time (at most
+    /// a millisecond, so this covers it at any frame rate). The matte job
+    /// makes its stretches from this (`MatteSpans.span`) and the renderer
+    /// asks for one covering it (`ZoomUpscaling.sourceRange`), so a matte
+    /// made for a clip is one the renderer takes: when the job left holds
+    /// out, a stretch starting on a held time was refused for the whole
+    /// clip, and its cutout was gone.
+    public static func pictureRange(playing played: TimeRange, holding frames: [Time]) -> TimeRange {
+        let shown = frames.map { max(.zero, shownTime($0, projectFrame: Time(seconds: 1))) }
+        return TimeRange(start: ([played.start] + shown).min() ?? played.start, end: ([played.end] + shown).max() ?? played.end)
+    }
 }
 
 extension Clip {

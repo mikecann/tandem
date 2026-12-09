@@ -345,18 +345,20 @@ public enum PrivacyCheck {
         project: Project, ranges: [TimeRange], folder: ProjectFolder?, format: String? = nil, renderedEnd: Time? = nil, read: Reader
     ) async throws -> (problems: [CheckProblem], notes: [CheckProblem]) {
         let probe = folder.map(AlphaProbe.init)
-        let plan = RenderPlanner.plan(project, format: format, assets: nil)
+        // Planned as though every file macOS can't decode were converted,
+        // as the render has them once they are: a plan leaving one out
+        // drops the tail of a transition out of it, which the export
+        // draws, and the frames there couldn't be traced to their clip.
+        let plan = RenderPlanner.plan(project, format: format, assets: AssumedConverted())
         let look = Look(probe: probe, format: format, plan: plan)
         let rate = project.settings.frameRate
         let step = rate.frameDuration
         // Where the export's frames end: on past the project's end while a
         // picture runs on, and short of a last frame the file rounds away
         // (`RenderPlanner.framesEnd`).
-        // Without the export's end, it's planned as though every file
-        // macOS can't decode were converted: a plan leaving one out drops
-        // the tail of a transition out of it, which the export draws once
-        // it is, and reading on past an end is safer than stopping short.
-        let rendered = RenderPlanner.framesEnd(of: renderedEnd ?? RenderPlanner.plan(project, format: format, assets: AssumedConverted()).duration)
+        // Without the export's end, the plan's: reading on past an end (a
+        // file that didn't convert after all) is safer than stopping short.
+        let rendered = RenderPlanner.framesEnd(of: renderedEnd ?? plan.duration)
         let ranges = TimeRange.union(ranges.map { range in
             let from = max(.zero, Time.frames(range.start.frameIndex(at: rate), at: rate))
             let end: Time

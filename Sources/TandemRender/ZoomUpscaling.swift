@@ -68,16 +68,9 @@ enum ZoomUpscaling {
     static func sourceRange(of segment: PlannedSegment) -> TimeRange {
         let length = segment.freeze ? .zero : segment.timeline.duration.scaled(by: abs(segment.speed))
         let start = max(.zero, segment.sourceStart)
-        // A frame held over a flash can be from before the stretch (a hold
-        // on the clip's first frame shows the file's frame before it), and
-        // the frame it shows is the one a millisecond before its held time
-        // (`RenderedHold.shownTime`; at most a millisecond, so this covers
-        // it at any frame rate). From the held time itself, a copy starting
-        // on it was taken to cover a hold that shows the frame before, and
-        // the copy's black before its start was exported; a matte stopped
-        // short of it the same way.
-        let held = segment.holds.map { max(.zero, RenderedHold.shownTime($0.frame, projectFrame: Time(seconds: 1))) }
-        return TimeRange(start: ([start] + held).min() ?? start, end: ([start + length] + held).max() ?? start + length)
+        // With the frames held over it (`RenderedHold.pictureRange`, which
+        // the matte job's stretches come from too).
+        return RenderedHold.pictureRange(playing: TimeRange(start: start, end: start + length), holding: segment.holds.map(\.frame))
     }
 
     /// A segment's copy: its stretch and a second more each way, so a small
@@ -104,10 +97,16 @@ enum ZoomUpscaling {
     }
 
     /// The copy a picture segment plays from, when its clip wants one and
-    /// a copy covering the segment has been made.
-    static func copy(for segment: PlannedSegment, clip: Clip, item: MediaItem, context: RenderContext) -> URL? {
+    /// a copy covering the segment has been made. Not when the segment
+    /// shows a time before `pictureStart`, where the file's video track
+    /// starts (a recording whose sound starts first, or a hold of its
+    /// first frame): the file shows its first picture there, and the copy
+    /// the black it holds before its frames.
+    static func copy(for segment: PlannedSegment, clip: Clip, item: MediaItem, context: RenderContext, pictureStart: Time) -> URL? {
         guard context.upscalesZooms, wants(clip, item: item, canvas: context.renderSize, format: context.format) else { return nil }
-        return context.assets?.upscaledURL(for: item, covering: sourceRange(of: segment))
+        let range = sourceRange(of: segment)
+        guard range.start >= pictureStart else { return nil }
+        return context.assets?.upscaledURL(for: item, covering: range)
     }
 
     static func missingCopies(_ context: RenderContext, range: TimeRange?) -> [(item: MediaItem, span: UpscaleSpan)] {

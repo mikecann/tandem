@@ -457,6 +457,26 @@ final class RenderPlanTests: XCTestCase {
         XCTAssertFalse(bare.warnings.isEmpty)
     }
 
+    /// A stretch made before the matte job took holds in starts on the
+    /// held time (5 s), a millisecond after the frame the hold shows. The
+    /// clip is still cut out from it, its hold showing the matte of the
+    /// frame under it, rather than the whole clip going uncut.
+    func testAStretchMissingAHeldFrameStillMattesItsClip() {
+        var clip = mediaClip("clip_h", "med_cam", start: 0, duration: 3, source: 6)
+        clip.video = VideoProperties(cutout: Cutout())
+        clip.holds = [HeldFrame(source: TimeRange(start: t(5.0333), end: t(7)), frame: t(5))]
+        let p = project(video: [Track(kind: .video, name: "Camera", clips: [clip])])
+        let old = FakeAssets()
+        old.matteSpans["med_cam"] = [(UpscaleSpan(start: 5, end: 10), URL(fileURLWithPath: "/tmp/matte-5-10.mov"))]
+        let mattes = RenderPlanner.plan(p, format: nil, assets: old).videoSegments.filter { $0.role == .matte }
+        XCTAssertEqual(mattes.map(\.clipID), ["clip_h"])
+        XCTAssertEqual(mattes.first?.holds.count, 0)
+        // One covering it (as the matte job now makes) mattes the hold too.
+        let covering = FakeAssets()
+        covering.matteSpans["med_cam"] = [(UpscaleSpan(start: 3, end: 10), URL(fileURLWithPath: "/tmp/matte-3-10.mov"))]
+        XCTAssertEqual(RenderPlanner.plan(p, format: nil, assets: covering).videoSegments.first { $0.role == .matte }?.holds.count, 1)
+    }
+
     /// While a long take is matted, a clip whose stretch is done is cut out
     /// from that stretch's matte; one outside it shows the full frame and
     /// says so.

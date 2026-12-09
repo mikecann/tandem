@@ -299,6 +299,11 @@ final class ExportPlanTests: XCTestCase {
             return times.map { ReadFrame(time: $0, lines: []) }
         }
         XCTAssertGreaterThan(asked.value.max() ?? .zero, t(2.1))
+        // And what's read there is traced to the clip that shows it.
+        let found = try await PrivacyCheck.run(project: project, ranges: [TimeRange(start: t(1), end: t(2))], folder: nil) { times, _ in
+            times.map { ReadFrame(time: $0, lines: $0 >= t(2.05) ? [ReadLine(text: "jane@example.com", box: CGRect(x: 0.2, y: 0.3, width: 0.3, height: 0.02))] : []) }
+        }
+        XCTAssertEqual(found.problems.first?.message.contains("anim.mov"), true, "\(found.problems.map(\.message))")
     }
 
 }

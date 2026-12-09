@@ -222,6 +222,42 @@ final class RandomAccessTests: XCTestCase {
         XCTAssertLessThanOrEqual(recovery.readersOpened, 9 + 4 * 9, "each reader's pictures decoded once")
     }
 
+    /// Two layers of one file at different places, then four readers each
+    /// going through its own stretch of it at once, frame by frame. One
+    /// open reader was kept a file, and each ask took (and threw away) the
+    /// other's, so every frame opened a reader again.
+    func testReadersOfOneFileAtDifferentPlacesAreEachKept() async throws {
+        let media = try TestMedia()
+        let url = try await media.movie("long.mov", seconds: 10, draw: { TestMedia.drawIndex($0 % 256, $1) })
+        let asset = AVURLAsset(url: url)
+        let track = try await asset.loadTracks(withMediaType: .video)[0]
+        let source = SourceTrack(url: url, asset: asset, track: track, timeRange: try await track.load(.timeRange))
+        let recovery = FrameRecovery()
+        for frame in 0..<30 {
+            for start in [5, 8] {
+                let pixels = try XCTUnwrap(recovery.frame(source, at: CMTime(value: CMTimeValue(start * 30 + frame), timescale: 30)))
+                XCTAssertEqual(TestMedia.readIndex(Bitmap(CIImage(cvPixelBuffer: pixels), size: CGSize(width: 320, height: 180)), in: whole), (start * 30 + frame) % 256)
+            }
+        }
+        XCTAssertEqual(recovery.readersOpened, 2, "one reader a layer")
+
+        let parallel = FrameRecovery()
+        let missing = LockedTimes()
+        DispatchQueue.concurrentPerform(iterations: 4) { reader in
+            for frame in 0..<30 {
+                let time = CMTime(value: CMTimeValue(reader * 60 + 15 + frame), timescale: 30)
+                if parallel.frame(source, at: time) == nil { missing.set(missing.value + [Time(cmTime: time)]) }
+            }
+        }
+        XCTAssertTrue(missing.value.isEmpty)
+        XCTAssertLessThanOrEqual(parallel.readersOpened, 8, "about one reader each")
+
+        // A freeze asked for by eight frames at once is decoded once.
+        let frozen = FrameRecovery()
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in _ = frozen.still(source, at: CMTime(value: 7, timescale: 1)) }
+        XCTAssertEqual(frozen.readersOpened, 1)
+    }
+
     func testAPausedPlayerShowsLeadingFrames() async throws {
         let media = try TestMedia()
         _ = try await openGOPMovie(media, name: "remuxed.mov", stripSyncGroup: true)

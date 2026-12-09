@@ -54,7 +54,12 @@ public enum FrameScanner {
         guard !tracks.isEmpty else { return [] }
         // The frames an export of it has (`RenderPlanner.framesEnd`).
         let timeline = TimeRange(start: .zero, end: RenderPlanner.framesEnd(of: built.duration))
-        let wanted = ranges.compactMap { $0.intersection(timeline) }.filter { $0.duration > .zero }
+        // From the frame showing at each range's start, as the export and
+        // the privacy check read: a range inside one frame (1.010 to
+        // 1.025 s at 30 fps) measured nothing.
+        let rate = ready.project.settings.frameRate
+        let wanted = ranges.map { TimeRange(start: Time.frames(max(.zero, $0.start).frameIndex(at: rate), at: rate), end: $0.end) }
+            .compactMap { $0.intersection(timeline) }.filter { $0.duration > .zero }
         let pieces = QualityCheck.pieces(of: wanted, every: pieceLength)
         let leadIn = await hasHDR(built.composition, decoded: decodedFiles(built)) ? hdrLeadIn : .zero
         let source = Unchecked((built: built, tracks: tracks))

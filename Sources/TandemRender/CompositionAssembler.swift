@@ -166,6 +166,21 @@ enum CompositionAssembler {
         let clips = Dictionary(project.videoTracks.flatMap(\.clips).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let frameDuration = project.settings.frameRate.frameDuration
 
+        // Where each zoomed file's own picture starts. Its copy holds black
+        // before the first frame of its stretch, where the file itself (and
+        // `FrameRecovery`, and so the privacy check) shows its first
+        // picture: a picture asking for a time before the file's video
+        // starts plays the original.
+        var pictureStarts: [String: Time] = [:]
+        if context.upscalesZooms {
+            for segment in plan.videoSegments where segment.role == .picture && pictureStarts[segment.mediaID] == nil {
+                guard let item = media[segment.mediaID], let clip = clips[segment.clipID],
+                      ZoomUpscaling.wants(clip, item: item, canvas: context.renderSize, format: context.format),
+                      let loaded = try? await SourceCache.shared.source(for: context.folder.url(for: item)) else { continue }
+                pictureStarts[item.id] = Time(cmTime: loaded.videoRange.start)
+            }
+        }
+
         // Which file each segment reads.
         func url(for segment: PlannedSegment) -> URL? {
             guard let item = media[segment.mediaID] else { return nil }
@@ -176,7 +191,7 @@ enum CompositionAssembler {
                 if item.undecodableCodec != nil { return context.assets?.convertedURL(for: item) }
                 // Twice the size, it fits the canvas like the original (the
                 // compositor scales by the frame's own size), sharper.
-                if let clip = clips[segment.clipID], let copy = ZoomUpscaling.copy(for: segment, clip: clip, item: item, context: context) { return copy }
+                if let clip = clips[segment.clipID], let copy = ZoomUpscaling.copy(for: segment, clip: clip, item: item, context: context, pictureStart: pictureStarts[item.id] ?? .zero) { return copy }
                 return context.folder.url(for: item)
             case .matte:
                 let cutout = clips[segment.clipID]?.video?.cutout ?? Cutout()

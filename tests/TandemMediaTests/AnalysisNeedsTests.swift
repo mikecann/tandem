@@ -123,6 +123,21 @@ final class AnalysisNeedsTests: XCTestCase {
         XCTAssertEqual(matte.matteSpans, [UpscaleSpan(start: 47, end: 64)])
     }
 
+    /// A hold on 5 s over a clip whose head was trimmed to 6 s shows the
+    /// frame at 4.999 s, and the renderer asks for a matte covering it.
+    /// The stretch made for the clip started at 5 s, which the renderer
+    /// refused, and the clip showed the whole camera frame.
+    func testAMatteSpanCoversTheFramesHeldOverItsClip() throws {
+        var p = project()
+        let camera = p.location(ofTrack: p.track(named: "Camera")!.id)!
+        p[camera].clips[0].sourceStart = t(6)
+        p[camera].clips[0].duration = t(3)
+        p[camera].clips[0].holds = [HeldFrame(source: TimeRange(start: t(5.0333), end: t(7)), frame: t(5))]
+        let matte = try XCTUnwrap(AnalysisNeeds.needs(for: p).first { $0.kind == .matte })
+        let span = try XCTUnwrap(matte.matteSpans.first)
+        XCTAssertTrue(span.contains(TimeRange(start: t(4.999), end: t(9))), "\(span)")
+    }
+
     func testCutoutOffMeansNoMatte() {
         var p = project()
         let camera = p.location(ofTrack: p.track(named: "Camera")!.id)!

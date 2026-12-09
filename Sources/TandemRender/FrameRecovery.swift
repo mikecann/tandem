@@ -39,21 +39,39 @@ struct SourceTrack: @unchecked Sendable {
 /// Readers stay open for a moment: the next few frames continue from where
 /// the last one stopped instead of decoding the run again.
 final class FrameRecovery: @unchecked Sendable {
-    static let shared = FrameRecovery()
+    static let shared: FrameRecovery = {
+        let recovery = FrameRecovery()
+        // What it keeps is only a cache: let it go when memory runs short.
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
+        pressure.setEventHandler { [weak recovery] in recovery?.reset() }
+        pressure.resume()
+        recovery.pressure = pressure
+        return recovery
+    }()
+    private var pressure: DispatchSourceMemoryPressure?
 
-    /// Guards the lists and counters only: readers are opened and read
-    /// outside it, so the check's four parallel readers, each decoding held
-    /// and frozen frames of their own, don't wait on each other.
+    /// Guards the lists, flags and counters only: readers are opened, read
+    /// and cancelled outside it, so the check's four parallel readers, each
+    /// decoding held and frozen frames of their own, don't wait on each
+    /// other.
     private let lock = NSLock()
-    /// Open readers not in use. One in use is taken out of the list, so
-    /// it's only ever read by one ask at a time.
+    /// Open readers not in use, most recently used last, several of one
+    /// file at different places (two layers of one recording, or the
+    /// check's readers each in its own piece). One in use is taken out of
+    /// the list, so it's only ever read by one ask at a time.
     private var sessions: [Session] = []
     private let maxSessions = 6
     /// Frames asked for, and readers opened to decode them, since launch.
-    private(set) var requests = 0
-    private(set) var readersOpened = 0
+    private var requestCount = 0
+    private var openCount = 0
+    var requests: Int { lock.withLock { requestCount } }
+    var readersOpened: Int { lock.withLock { openCount } }
     /// Off shows what AVFoundation alone produces, for diagnostics.
-    var enabled = true
+    private var isEnabled = true
+    var enabled: Bool {
+        get { lock.withLock { isEnabled } }
+        set { lock.withLock { isEnabled = newValue } }
+    }
     /// Freeze frames' pictures, by file and time, most recently used last.
     /// Copies, so they don't hold a reader's buffers.
     /// A frame that couldn't be decoded is kept too, as nil, for a moment
@@ -64,8 +82,22 @@ final class FrameRecovery: @unchecked Sendable {
     /// stays useful. Eight pictures used to be the limit, and nine layers
     /// held at once (or the check's four readers between them) each pushed
     /// out the next one's every frame, and opened a reader again for it.
+    /// Expired failures go when the next still is kept, and no more than
+    /// `maxStills` are kept in all, so thousands of holds on a broken file
+    /// don't pile up entries that hold its asset and slow every lookup.
     private var stills: [(asset: AVAsset, path: String, time: CMTime, alpha: Bool, pixels: CVPixelBuffer?, bytes: Int, at: Date)] = []
     private let maxStillBytes = 512 * 1024 * 1024
+    private let maxStills = 256
+    /// Stills being decoded, by key: an ask for one already on its way
+    /// waits for it rather than decoding it again (a freeze asked for by
+    /// several frames at once on the compositor's concurrent queue).
+    private var decoding: [StillKey: DispatchGroup] = [:]
+    private struct StillKey: Hashable {
+        var path: String
+        var asset: ObjectIdentifier
+        var alpha: Bool
+        var flicks: Int64
+    }
     static let failureLife: TimeInterval = 2
 
     /// An open reader positioned just after the last frame it returned.
@@ -144,15 +176,14 @@ final class FrameRecovery: @unchecked Sendable {
         let time = Self.clamped(requested, within: range, ahead: ahead)
         let limit = CMTimeAdd(time, ahead)
         let taken: Session? = lock.withLock {
-            requests += 1
-            return takeSession(for: source)
+            requestCount += 1
+            return takeSession(for: source, to: time, limit: limit)
         }
         if let taken {
             if let frame = continueSession(taken, source, to: time, limit: limit) {
-                lock.withLock { keep(taken) }
+                keepOutsideLock(taken)
                 return frame
             }
-            // Behind where it is, or past where it reads to: a new one.
             taken.reader.cancelReading()
         }
         for lookback in Self.lookbacks {
@@ -163,7 +194,7 @@ final class FrameRecovery: @unchecked Sendable {
                 continue
             }
             if session.decodedFromStart || atFileStart {
-                lock.withLock { keep(session.session) }
+                keepOutsideLock(session.session)
                 return session.session.current
             }
             // The first frames were undecodable leading frames, and so
@@ -195,30 +226,53 @@ final class FrameRecovery: @unchecked Sendable {
         let clamped = Self.clamped(requested, within: range, ahead: ahead)
         let time = CMTimeAdd(clamped, ahead)
         let path = source.url.path
-        let cached: CVPixelBuffer?? = lock.withLock {
-            guard let index = stills.firstIndex(where: { $0.path == path && $0.asset === source.asset && $0.alpha == source.alpha && CMTimeCompare($0.time, time) == 0 }) else { return nil }
-            if stills[index].pixels == nil, Date().timeIntervalSince(stills[index].at) > Self.failureLife { return nil }
-            let entry = stills.remove(at: index)
-            stills.append(entry)
-            return .some(entry.pixels)
-        }
-        if let cached { return cached }
-        let decoded = frame(source, at: clamped, ahead: ahead)
-        // Without a buffer for the copy (memory short), show the decoded
-        // frame and keep nothing: the next frame tries again.
-        let copy = decoded.flatMap(Self.copy)
-        if let decoded, copy == nil { return decoded }
-        // Switched off meanwhile: nothing was tried, so nothing failed.
-        guard enabled else { return copy }
-        lock.withLock {
-            stills.removeAll { $0.path == path && $0.alpha == source.alpha && CMTimeCompare($0.time, time) == 0 }
-            stills.append((source.asset, path, time, source.alpha, copy, copy.map(CVPixelBufferGetDataSize) ?? 0, Date()))
-            var bytes = stills.reduce(0) { $0 + $1.bytes }
-            while bytes > maxStillBytes, stills.count > 1 {
-                bytes -= stills.removeFirst().bytes
+        let key = StillKey(path: path, asset: ObjectIdentifier(source.asset), alpha: source.alpha, flicks: Time(cmTime: time).flicks)
+        enum Found { case kept(CVPixelBuffer?), wait(DispatchGroup), decode(DispatchGroup) }
+        while true {
+            let found: Found = lock.withLock {
+                if let index = stills.firstIndex(where: { $0.path == path && $0.asset === source.asset && $0.alpha == source.alpha && CMTimeCompare($0.time, time) == 0 }),
+                   stills[index].pixels != nil || Date().timeIntervalSince(stills[index].at) <= Self.failureLife {
+                    let entry = stills.remove(at: index)
+                    stills.append(entry)
+                    return .kept(entry.pixels)
+                }
+                if let group = decoding[key] { return .wait(group) }
+                let group = DispatchGroup()
+                group.enter()
+                decoding[key] = group
+                return .decode(group)
+            }
+            switch found {
+            case .kept(let pixels): return pixels
+            case .wait(let group):
+                // Then it's kept, or failed and kept as a failure: look again.
+                group.wait()
+                continue
+            case .decode(let group):
+                defer {
+                    lock.withLock { decoding[key] = nil }
+                    group.leave()
+                }
+                let decoded = frame(source, at: clamped, ahead: ahead)
+                // Without a buffer for the copy (memory short), show the
+                // decoded frame and keep nothing: the next frame tries again.
+                let copy = decoded.flatMap(Self.copy)
+                if let decoded, copy == nil { return decoded }
+                lock.withLock {
+                    // Switched off meanwhile: nothing was tried, so nothing failed.
+                    guard isEnabled else { return }
+                    let now = Date()
+                    stills.removeAll { ($0.path == path && $0.alpha == source.alpha && CMTimeCompare($0.time, time) == 0)
+                        || ($0.pixels == nil && now.timeIntervalSince($0.at) > Self.failureLife) }
+                    stills.append((source.asset, path, time, source.alpha, copy, copy.map(CVPixelBufferGetDataSize) ?? 0, now))
+                    var bytes = stills.reduce(0) { $0 + $1.bytes }
+                    while bytes > maxStillBytes || stills.count > maxStills, stills.count > 1 {
+                        bytes -= stills.removeFirst().bytes
+                    }
+                }
+                return copy
             }
         }
-        return copy
     }
 
     /// A pixel buffer's own copy, with its attachments (colour tags).
@@ -268,22 +322,34 @@ final class FrameRecovery: @unchecked Sendable {
         return copy
     }
 
-    /// Takes the open reader of `source`'s file out of the list, for one
-    /// ask to use. Under `lock`.
-    private func takeSession(for source: SourceTrack) -> Session? {
-        guard let index = sessions.firstIndex(where: { $0.path == source.url.path && $0.asset === source.asset && $0.alpha == source.alpha }) else { return nil }
+    /// Takes an open reader of `source`'s file that can go on to `time`
+    /// (`canContinue`) out of the list, for one ask to use; the latest
+    /// used first. Under `lock`. One that can't is left for the ask it
+    /// suits: taking it and cancelling it, two layers or readers in one
+    /// file each threw away the other's reader on every frame.
+    private func takeSession(for source: SourceTrack, to time: CMTime, limit: CMTime) -> Session? {
+        guard let index = sessions.lastIndex(where: {
+            $0.path == source.url.path && $0.asset === source.asset && $0.alpha == source.alpha && Self.canContinue($0, source, to: time, limit: limit)
+        }) else { return nil }
         return sessions.remove(at: index)
     }
 
-    /// Continues an open reader when the wanted time is a little later than
-    /// the last one it returned, and no later than it reads to: a reader
-    /// stopping short of the look-ahead (its range ends at 3 s, the ask
-    /// looks to 3.0005 s) would give the frame before the one starting
-    /// there, unless that's the file's end anyway.
+    /// Whether an open reader can give the frame at `time`, looking to
+    /// `limit` (`continueSession`): the same ask again, or a little later
+    /// than the last one and no later than it reads to. A reader stopping
+    /// short of the look-ahead (its range ends at 3 s, the ask looks to
+    /// 3.0005 s) would give the frame before the one starting there,
+    /// unless that's the file's end anyway.
+    private static func canContinue(_ session: Session, _ source: SourceTrack, to time: CMTime, limit: CMTime) -> Bool {
+        if CMTimeCompare(limit, session.lastLimit) == 0 { return true }
+        let reaches = CMTimeCompare(limit, session.end) < 0 || CMTimeCompare(session.end, source.timeRange.end) >= 0
+        return CMTimeCompare(limit, session.lastLimit) > 0 && CMTimeCompare(time, session.end) < 0 && reaches
+    }
+
+    /// Continues an open reader when it can (`canContinue`).
     private func continueSession(_ session: Session, _ source: SourceTrack, to time: CMTime, limit: CMTime) -> CVPixelBuffer? {
         if CMTimeCompare(limit, session.lastLimit) == 0 { return session.current }
-        let reaches = CMTimeCompare(limit, session.end) < 0 || CMTimeCompare(session.end, source.timeRange.end) >= 0
-        guard CMTimeCompare(limit, session.lastLimit) > 0, CMTimeCompare(time, session.end) < 0, reaches else { return nil }
+        guard Self.canContinue(session, source, to: time, limit: limit) else { return nil }
         while true {
             let sample = session.pending ?? session.output.copyNextSampleBuffer()
             session.pending = nil
@@ -299,7 +365,7 @@ final class FrameRecovery: @unchecked Sendable {
     }
 
     private func open(_ source: SourceTrack, from start: CMTime, to time: CMTime, limit: CMTime) -> (session: Session, decodedFromStart: Bool)? {
-        lock.withLock { readersOpened += 1 }
+        lock.withLock { openCount += 1 }
         guard let reader = try? AVAssetReader(asset: source.asset) else { return nil }
         let end = CMTimeMinimum(source.timeRange.end, CMTimeAdd(time, CMTime(seconds: Self.readAhead, preferredTimescale: 600)))
         reader.timeRange = CMTimeRange(start: start, end: end)
@@ -345,24 +411,31 @@ final class FrameRecovery: @unchecked Sendable {
         return (session, decodedFromStart)
     }
 
-    /// Puts a reader back in the list, most recently used last. Under `lock`.
-    private func keep(_ session: Session) {
-        if let index = sessions.firstIndex(where: { $0.path == session.path && $0.alpha == session.alpha }) {
-            sessions[index].reader.cancelReading()
-            sessions.remove(at: index)
+    /// Puts a reader back in the list, most recently used last, beside
+    /// others of the same file. Readers of a file replaced at the same path
+    /// (a new asset) go, and the least recently used past `maxSessions`;
+    /// they're cancelled after the lock is let go.
+    private func keepOutsideLock(_ session: Session) {
+        let dropped: [Session] = lock.withLock {
+            var dropped = sessions.filter { $0.path == session.path && $0.asset !== session.asset }
+            sessions.removeAll { $0.path == session.path && $0.asset !== session.asset }
+            sessions.append(session)
+            while sessions.count > maxSessions { dropped.append(sessions.removeFirst()) }
+            return dropped
         }
-        sessions.append(session)
-        while sessions.count > maxSessions {
-            sessions.removeFirst().reader.cancelReading()
-        }
+        dropped.forEach { $0.reader.cancelReading() }
     }
 
-    /// Closes every open reader.
+    /// Closes every open reader and lets the kept pictures go: when memory
+    /// runs short, and when the last project closes
+    /// (`FrameRenderer.releaseCachedFrames`).
     func reset() {
-        lock.withLock {
-            sessions.forEach { $0.reader.cancelReading() }
+        let dropped: [Session] = lock.withLock {
+            let dropped = sessions
             sessions.removeAll()
             stills.removeAll()
+            return dropped
         }
+        dropped.forEach { $0.reader.cancelReading() }
     }
 }
