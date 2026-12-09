@@ -251,7 +251,7 @@ public final class ProjectJournal: @unchecked Sendable {
 
     /// The first entry newer than `revision` that a newer Tandem wrote, by
     /// the schema each line names, whether or not the rest of it decodes.
-    func newerEntry(after revision: Int) -> (revision: Int, schema: Int)? {
+    public func newerEntry(after revision: Int) -> (revision: Int, schema: Int)? {
         queue.sync {
             guard let data = try? Data(contentsOf: url) else { return nil }
             struct Header: Decodable { var revision: Int; var schemaVersion: Int? }

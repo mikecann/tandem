@@ -42,7 +42,8 @@ public enum ImportWriter {
         if header.revision > 0 {
             throw ImportError.invalid("\(url.path) has changed since it was imported (it is at revision \(header.revision)), so it may hold edits. \(advice)")
         }
-        if !ProjectJournal.forProject(at: url).entries(after: header.revision).isEmpty {
+        let journal = ProjectJournal.forProject(at: url)
+        if !journal.entries(after: header.revision).isEmpty || journal.newerEntry(after: header.revision) != nil {
             throw ImportError.invalid("\(url.path) has edits that weren't saved when Tandem last closed; open it in Tandem to recover them. \(advice)")
         }
     }

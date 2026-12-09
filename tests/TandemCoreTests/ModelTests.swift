@@ -28,7 +28,7 @@ final class TimeTests: XCTestCase {
         }
         // Reviewers' cases: an exact time on a whole microsecond, one a few
         // hundred flicks from a sample, a single flick.
-        for flicks: Int64 in [776_230_560, 705_600_423, 705_600_635, 1, 212, 70_630_560, 14_817, 14_818, 29_635, 73_383, 705_614_818, -70_630_560] {
+        for flicks: Int64 in [776_230_560, 705_600_423, 705_600_635, 1, 212, 70_630_560, 14_817, 14_818, 29_635, 73_383, 705_614_818, -70_630_560, 387_907_833_604_939, -387_907_833_604_939, 635_675_110_630_560] {
             let time = Time(flicks: flicks)
             XCTAssertEqual(try exact.decode(Time.self, from: JSONEncoder().encode(time)), time)
         }

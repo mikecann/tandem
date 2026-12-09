@@ -162,17 +162,26 @@ extension Time: Codable {
     ///
     /// Everything an older Tandem wrote had six decimals or fewer, and
     /// reads on the nearest sample as it always did. So a time off the
-    /// sample grid that lands on a whole microsecond (three 29.97 fps
-    /// frames are 0.1001 s) gets a 0.4 ns tail, a third of a flick, to
-    /// read as itself. Past about ten days ten decimals don't fit in a
-    /// Double, so the seconds are written as they are.
+    /// sample grid whose ten decimals land on a whole microsecond (three
+    /// 29.97 fps frames are 0.1001 s) gets a tail of a third of a flick to
+    /// read as itself, and every time is checked to read back before it's
+    /// written. Past about two months a Double can't hold a flick, and the
+    /// nearest that reads back is as close as it gets.
+    ///
+    /// While an older Tandem's journaled edit replays (`readsOnSamples`),
+    /// times are written as that Tandem wrote them, to six decimals, so
+    /// its merge patches land where they did.
     var writtenSeconds: Double {
-        guard abs(seconds) < 900_000 else { return seconds }
+        if Time.readsOnSamples { return (seconds * 1_000_000).rounded() / 1_000_000 }
         let whole = Double(flicks / Time.flicksPerSecond)
         let fraction = Double(flicks % Time.flicksPerSecond) / Double(Time.flicksPerSecond)
-        let written = whole + (fraction * 10_000_000_000).rounded() / 10_000_000_000
-        guard flicks % Time.flicksPerSample48k != 0, Time.hasSixDecimalsAtMost(written) else { return written }
-        return written + (flicks < 0 ? -4e-10 : 4e-10)
+        let base = abs(seconds) < 900_000 ? whole + (fraction * 10_000_000_000).rounded() / 10_000_000_000 : seconds
+        let step = max(1e-10, base.ulp)
+        for nudge in [0, 4, -4, 3, -3, 5, -5, 2, -2, 6, -6, 1, -1] as [Double] {
+            let written = base + nudge * step
+            if Time.readFlicks(seconds: written) == flicks { return written }
+        }
+        return base
     }
 
     /// Reads saved seconds back. Six decimals or fewer is the nearest
