@@ -17,7 +17,7 @@ public enum ProjectFile {
 
     /// A decoder for a project file's JSON. A file from schema 4 on saved
     /// its times exactly, and reads them back exactly; an older one read
-    /// them on the nearest sample, so it still does.
+    /// them on the nearest sample (`Time.samplesKey`), so it still does.
     public static func decoder(for data: Data) -> JSONDecoder {
         struct Peek: Decodable {
             struct Schema: Decodable { var schemaVersion: Int? }
@@ -25,7 +25,7 @@ public enum ProjectFile {
         }
         let decoder = JSONDecoder()
         let schema = (try? JSONDecoder().decode(Peek.self, from: data))?.project?.schemaVersion ?? 1
-        decoder.userInfo[Time.exactKey] = schema >= Time.exactSchemaVersion
+        decoder.userInfo[Time.samplesKey] = schema < Time.exactSchemaVersion
         return decoder
     }
 
@@ -243,7 +243,7 @@ public final class ProjectJournal: @unchecked Sendable {
                 // them: a journal from before an update holds older entries.
                 let line = Data(line)
                 let schema = (try? JSONDecoder().decode(Header.self, from: line))?.schemaVersion ?? 1
-                decoder.userInfo[Time.exactKey] = schema >= Time.exactSchemaVersion
+                decoder.userInfo[Time.samplesKey] = schema < Time.exactSchemaVersion
                 return try? decoder.decode(Entry.self, from: line)
             }.filter { $0.revision > revision }
         }
@@ -326,10 +326,19 @@ public final class ProjectJournal: @unchecked Sendable {
                 current = try ProjectFile.migrate(snapshot, sourceFolder: sourceFolder)
                 replayed?(entry, before, current)
             } else if let batch = entry.batch {
+                // A newer Tandem's edit could mean something this one
+                // doesn't do; better to stop than replay it wrong.
+                if let schema = entry.schemaVersion, schema > Project.currentSchemaVersion {
+                    throw EditError.invalid("Recovery stopped at edit \(entry.revision) (\(batch.label)): a newer Tandem (schema \(schema)) made it. Open the project in that Tandem. Your saved project and journal are unchanged.")
+                }
                 var context = EditContext(seed: entry.seed ?? 0, sourceFolder: sourceFolder)
                 var working = current
                 do {
-                    try Editing.apply(batch, to: &working, context: &context)
+                    // An older Tandem read the times in this edit's merge
+                    // patches on samples; replay it the same way.
+                    try Time.$readsOnSamples.withValue((entry.schemaVersion ?? 1) < Time.exactSchemaVersion) {
+                        try Editing.apply(batch, to: &working, context: &context)
+                    }
                     // An older Tandem wrote full styles where it meant
                     // "the preset's". Every edit before this one was that
                     // older Tandem's too, so the whole project reads its way.

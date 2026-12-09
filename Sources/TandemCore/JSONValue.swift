@@ -103,8 +103,6 @@ extension JSONValue {
     public static func applyMergePatch<T: Codable>(_ patch: JSONValue, to value: T) throws -> T {
         let current = try JSONValue.from(value)
         let merged = patch.mergePatch(into: current)
-        // Its untouched fields went to JSON and back here, so their times
-        // come back exact.
-        return try merged.decode(as: T.self, userInfo: [Time.exactKey: true])
+        return try merged.decode(as: T.self)
     }
 }

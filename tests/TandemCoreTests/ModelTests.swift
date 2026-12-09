@@ -11,18 +11,18 @@ final class TimeTests: XCTestCase {
     }
 
     /// NTSC frames fall between samples. Saved to ten decimals, they read
-    /// back exactly where this build's JSON is marked exact, and on the
-    /// nearest sample, as always, everywhere else.
+    /// back exactly; an older file's reader puts them on the nearest sample.
     func testNTSCFramesRoundTripExactly() throws {
         let exact = JSONDecoder()
-        exact.userInfo[Time.exactKey] = true
+        let samples = JSONDecoder()
+        samples.userInfo[Time.samplesKey] = true
         for rate in [FrameRate(30000, 1001), FrameRate(60000, 1001)] {
             for frames in Int64(0)...600 {
                 let frame = Time.frames(frames, at: rate)
                 for time in [frame, frame + Time(flicks: Time.flicksPerSample48k), Time.frames(frames * 9_000, at: rate), frame + Time(seconds: 1), frame + Time(flicks: 1)] {
                     let data = try JSONEncoder().encode(time)
                     XCTAssertEqual(try exact.decode(Time.self, from: data), time, "\(frames) frames at \(rate.numerator)/\(rate.denominator)")
-                    XCTAssertEqual(try JSONDecoder().decode(Time.self, from: data), Time(seconds: time.seconds), "read on the nearest sample")
+                    XCTAssertEqual(try samples.decode(Time.self, from: data), Time(seconds: time.seconds), "read on the nearest sample")
                 }
             }
         }
@@ -34,6 +34,16 @@ final class TimeTests: XCTestCase {
         }
         XCTAssertEqual(String(decoding: try JSONEncoder().encode(Time(seconds: 12.345)), as: UTF8.self), "12.345")
         XCTAssertEqual(String(decoding: try JSONEncoder().encode(Time.frames(1, at: FrameRate(30000, 1001))), as: UTF8.self), "0.0333666667")
+        // Six decimals near a sample, as older files and agents write a
+        // time on the grid, is that sample.
+        for text in ["0.000021", "12.345", "83.5", "0.033375"] {
+            XCTAssertEqual(try exact.decode(Time.self, from: Data(text.utf8)), Time(seconds: Double(text)!), text)
+        }
+        // Further from one, it's the time as written.
+        XCTAssertEqual(try exact.decode(Time.self, from: Data("12.345678".utf8)), Time(flicks: 8_711_110_397))
+        // A frame days into a timeline still comes back to the flick.
+        let late = Time.frames(149_850_164, at: FrameRate(30000, 1001))
+        XCTAssertEqual(try exact.decode(Time.self, from: JSONEncoder().encode(late)), late)
     }
 
     /// Older files, and files whose schema says so, read on the nearest

@@ -94,13 +94,14 @@ public struct Time: Hashable, Comparable, Sendable {
     /// times are refused past `largestRequestedSeconds`.
     public static let requestKey = CodingUserInfoKey(rawValue: "tandem.request")!
 
-    /// Set to true in a decoder's `userInfo` for JSON this build wrote
-    /// itself: a project file or journal entry from schema 4 on, or a value
-    /// turned into JSON and back in the same process (a merge patch). Times
-    /// then read back as the exact flick `writtenSeconds` saved. Without
-    /// it, they read on the nearest 48 kHz sample, as older files, other
-    /// stores and agents' requests always have.
-    public static let exactKey = CodingUserInfoKey(rawValue: "tandem.exactTimes")!
+    /// Set to true in a decoder's `userInfo` for a project file or journal
+    /// entry from before schema 4, whose times were saved to six decimals
+    /// and always read on the nearest 48 kHz sample, so they still are.
+    public static let samplesKey = CodingUserInfoKey(rawValue: "tandem.sampleTimes")!
+
+    /// True while replaying an edit an older Tandem journaled: its merge
+    /// patches hold six-decimal times, which that Tandem read on samples.
+    @TaskLocal public static var readsOnSamples = false
 
     /// The first project schema whose times are saved exactly.
     public static let exactSchemaVersion = 4
@@ -139,10 +140,10 @@ extension Time: Codable {
         guard seconds.isFinite, !request || abs(seconds) <= Time.largestRequestedSeconds else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "\(seconds) isn't a time Tandem can use. Give seconds, like 83.5.")
         }
-        if !request, decoder.userInfo[Time.exactKey] as? Bool == true {
-            self.init(flicks: Time.nearestFlick(seconds: seconds))
-        } else {
+        if request || decoder.userInfo[Time.samplesKey] as? Bool == true || Time.readsOnSamples {
             self.init(seconds: seconds)
+        } else {
+            self.init(flicks: Time.readFlicks(seconds: seconds))
         }
     }
 
@@ -152,22 +153,44 @@ extension Time: Codable {
     }
 
     /// The seconds a time is saved as: to ten decimals, a fifteenth of a
-    /// flick, so `exactKey` reads back the very flick. Six decimals, as
+    /// flick, so `readFlicks` gets the very flick back. Six decimals, as
     /// before, rounded a 29.97 or 59.94 fps frame (which falls between
-    /// samples) onto a sample, and a clip's start and length each rounded
-    /// their own way: two clips cut on a frame reopened a sample apart, and
-    /// under a transition every edit was refused ("joins clips that don't
-    /// meet"). Readers without `exactKey` still land on the same sample.
-    /// Past about ten days ten decimals don't fit in a Double, so the
-    /// seconds are written whole; they read back exact to about 58 days.
+    /// samples) onto a sample when read, and a clip's start and length each
+    /// rounded their own way: two clips cut on a frame reopened a sample
+    /// apart, and under a transition every edit was refused ("joins clips
+    /// that don't meet"). Past about ten days ten decimals don't fit in a
+    /// Double, so the seconds are written as they are.
     var writtenSeconds: Double {
         guard abs(seconds) < 900_000 else { return seconds }
-        return (seconds * 10_000_000_000).rounded() / 10_000_000_000
+        let whole = Double(flicks / Time.flicksPerSecond)
+        let fraction = Double(flicks % Time.flicksPerSecond) / Double(Time.flicksPerSecond)
+        return whole + (fraction * 10_000_000_000).rounded() / 10_000_000_000
     }
 
+    /// Reads saved seconds back. Six decimals or fewer within half a
+    /// microsecond of a sample is that sample: a time on the grid as older
+    /// Tandems saved it, or as typed (83.5). Anything else is its own
+    /// flick: what `writtenSeconds` saved. Those never look like the
+    /// first: an NTSC frame, even on a whole microsecond (0.1001 s), is a
+    /// fifth of a sample (4.2 µs) or more from any sample it isn't on.
+    static func readFlicks(seconds: Double) -> Int64 {
+        let flick = nearestFlick(seconds: seconds)
+        let micros = seconds * 1_000_000
+        guard abs(micros - micros.rounded()) <= max(0.001, 2 * micros.ulp) else { return flick }
+        let sample = snapToSampleGrid(seconds: seconds)
+        // Half a microsecond is 352.8 flicks.
+        return abs(flick - sample) <= 353 ? sample : flick
+    }
+
+    /// Whole seconds and the fraction apart, so a time days long still
+    /// comes back to the flick.
     static func nearestFlick(seconds: Double) -> Int64 {
-        let limit = Double(largest.flicks)
-        return Int64(min(max((seconds * Double(flicksPerSecond)).rounded(), -limit), limit))
+        guard seconds.isFinite else { return 0 }
+        let limit = Double(largest.flicks) / Double(flicksPerSecond)
+        let clamped = min(max(seconds, -limit), limit)
+        let whole = clamped.rounded(.towardZero)
+        let fraction = ((clamped - whole) * Double(flicksPerSecond)).rounded()
+        return Int64(whole) * flicksPerSecond + Int64(fraction)
     }
 }
 
