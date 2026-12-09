@@ -143,6 +143,19 @@ final class FrameRecovery: @unchecked Sendable {
         }
     }
 
+    /// The frame showing at `time` itself, without the millisecond `frame`
+    /// looks ahead: as stills and the player show it.
+    func frame(_ source: SourceTrack, containing time: CMTime) -> CVPixelBuffer? {
+        frame(source, at: CMTimeSubtract(time, Self.tolerance))
+    }
+
+    /// The frame showing at `time` itself, without the millisecond `frame`
+    /// looks ahead, kept as `still` keeps it: a held frame's
+    /// (`RenderedHold.shownTime`), as a track playing that moment shows it.
+    func still(_ source: SourceTrack, containing time: CMTime) -> CVPixelBuffer? {
+        still(source, at: CMTimeSubtract(time, Self.tolerance))
+    }
+
     /// The frame shown at `time`, as `frame`, kept for the next ask. A
     /// freeze frame asks for the same picture on every frame it shows, while
     /// other frames of its file come and go between (a run of cuts over
@@ -212,6 +225,13 @@ final class FrameRecovery: @unchecked Sendable {
             }
         }
         CVBufferPropagateAttachments(buffer, copy)
+        // Its colour tags too, even ones set not to carry over (a decoder
+        // of HDR video with alpha tags them so): without them the copy
+        // isn't converted to SDR as the frames around it are
+        // (`HDRFrames.sdr`, which copies them the same way).
+        for key in [kCVImageBufferTransferFunctionKey, kCVImageBufferColorPrimariesKey, kCVImageBufferYCbCrMatrixKey, kCVImageBufferCGColorSpaceKey] {
+            if let value = CVBufferCopyAttachment(buffer, key, nil) { CVBufferSetAttachment(copy, key, value, .shouldPropagate) }
+        }
         return copy
     }
 

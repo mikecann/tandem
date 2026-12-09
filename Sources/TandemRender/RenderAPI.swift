@@ -197,9 +197,11 @@ public final class FrameRenderer: @unchecked Sendable {
     /// video ends on a frame. One that ends part way through its last
     /// frame (2.981 s at 30 fps) still shows that frame, and a frame back
     /// from the end is inside the one before it, so stills of the end
-    /// showed the wrong frame.
+    /// showed the wrong frame. The end is where the exported file's frames
+    /// end (`RenderPlanner.framesEnd`): a sliver of a frame it rounds away
+    /// isn't a frame.
     static func lastFrameStart(before duration: Time, rate: FrameRate) -> Time {
-        max(.zero, Time.frames((duration - Time(flicks: 1)).frameIndex(at: rate), at: rate))
+        max(.zero, Time.frames((RenderPlanner.framesEnd(of: duration) - Time(flicks: 1)).frameIndex(at: rate), at: rate))
     }
 
     /// The frames at `times`, in order, from one generator, so frames near

@@ -12,6 +12,22 @@ public struct RenderedHold: Equatable, Sendable {
     }
 }
 
+extension RenderedHold {
+    /// The file time whose frame a hold shows: a millisecond before its
+    /// held time (`frame`), the frame showing just before it. `holdFrame`
+    /// puts the held time a file frame before the flash, so on a frame's
+    /// start, as it is in a clip on its file's frames, that's the frame
+    /// before that again. It's what holds have always shown (the track
+    /// played the millisecond ending at the held time), and what saved
+    /// holds were checked against, so it stays: the compositor decodes it
+    /// (`FrameComposer`), and redaction safety protects it
+    /// (`RedactionSafety.heldSource`). `projectFrame`: under a millisecond
+    /// a frame, the lead is a frame.
+    public static func shownTime(_ frame: Time, projectFrame: Time) -> Time {
+        frame - min(Time(seconds: 0.001), projectFrame)
+    }
+}
+
 extension Clip {
     public func renderedHolds(rate: FrameRate, within visible: TimeRange? = nil) -> [RenderedHold] {
         guard !freezeFrame else { return [] }

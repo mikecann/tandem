@@ -66,11 +66,15 @@ Project ──RenderPlanner──▶ RenderPlan (pure)
   last). A one-sided
   transition sits inside its clip. Short clips with overlapping transitions
   nest: `(A to B) to C`.
-- Speed uses `scaleTimeRange`, with the picture placed half a millisecond
-  later in its file (`CompositionAssembler.speedLead`): a reader works out a
-  scaled edit's file time a hair short, so where that's exactly a frame's
-  start (every other frame at 1.5x) exports and the check showed the frame
-  before while stills and the player didn't. Media that runs out holds its
+- Speed uses `scaleTimeRange`. A reader works out a scaled edit's file
+  time 10 to 100 µs short, so a frame landing on a file frame's start
+  (every other frame at 1.5x) came out as the frame before in exports and
+  the check, while stills and the player showed the frame itself
+  (`Clip.pictureTime`). So the picture goes on a little later in its file,
+  the smallest lead that puts the most frames at least 0.2 ms inside their
+  file frames (`CompositionAssembler.speedLead`, from the file's own frame
+  times), and the compositor decodes the frames no lead fits (a 29.97 fps
+  file at 1.5x in a 30 fps project) itself. Media that runs out holds its
   edge frame (video, first or last; the direct decode path clamps to the
   first frame too) or goes quiet (audio). That's how a clip with
   `holdEdges` runs past its file, too.
@@ -79,6 +83,9 @@ Project ──RenderPlanner──▶ RenderPlan (pure)
   on the tracks at all; a held clip's track plays straight through its
   holds. As a stretched slice of one sample, readers and the player picked
   different frames from it, and kept showing it for frames after the hold.
+  A hold shows the frame showing a millisecond before its held time
+  (`RenderedHold.shownTime`), as holds always have, everywhere including
+  redaction safety.
 - Nothing is placed before 0: a transition longer than twice the clip
   before it plays its incoming clip from there, that far into its head.
 - Instructions split at every visible clip edge and transition edge.
@@ -91,12 +98,15 @@ Project ──RenderPlanner──▶ RenderPlan (pure)
   clip ending a sample before the frame and the next starting a sample
   after. Nothing covered the frame and it drew black (the Abstract talk
   Shorts, Nov 2026).
-- The timeline's own end moves onto the frame it's within a millisecond of,
-  either side (`RenderPlanner.end(of:rate:)`), and clips, transitions and
-  sound running on under a millisecond past it stop there. A sliver of a
-  last frame that short rounded away in the export's file (600ths of a
-  second) while the check and privacy readers still read it. A part frame
-  longer than that (14 ms, 1.5 ms) is kept, in every path.
+- Frames end where an export's file keeps them (`RenderPlanner.framesEnd`).
+  The file keeps time in 600ths of a second, its end and each frame's start
+  rounded to the nearest, and a frame whose start rounds to the end isn't
+  in it: a last frame the timeline ends 0.7 ms into at 25 fps, or 29.97
+  fps frame 30 (1.001 s, rounded to 1.0017 s) in a timeline ending at
+  1.0017 s. Stills, the check's scan and the privacy check don't read
+  those either; a frame the end rounds up past (1 ms, 1.5 ms, 14 ms) is in
+  every path. Nothing is cut from the render for it: clips, transitions
+  and sound play to the end.
 - Graphic clips (`.graphic`) with a built-in template, the section card
   (`sectionCard`), are drawn by the compositor like titles. Other graphic
   templates aren't rendered yet: there's no rendered-file contract, and

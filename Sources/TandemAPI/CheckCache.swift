@@ -25,7 +25,12 @@ struct CheckCache: Sendable {
     /// while a new version is made).
     /// 4: pieces with HDR video are read from a second before them
     /// (`FrameScanner.hdrLeadIn`), so their first frame isn't brighter.
-    static let version = 4
+    /// 5: frames of pictures at another speed and of held frames show the
+    /// file frame stills do (`CompositionAssembler.speedLead`,
+    /// `RenderedHold.shownTime`), a transition reaching back before 0 draws
+    /// its incoming clip, and a sliver the exported file rounds away at the
+    /// end isn't read (`RenderPlanner.framesEnd`).
+    static let version = 5
     /// The newest pieces are kept up to this many bytes.
     static let sizeLimit: Int64 = 256 * 1024 * 1024
 

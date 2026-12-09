@@ -56,4 +56,28 @@ final class SourcePrivacyTimingTests: XCTestCase {
         let shown = timing.source(at: t(0.9), delay: .zero)!
         XCTAssertTrue(ranges.contains { $0.contains(shown) })
     }
+
+    /// A picture at another speed goes on just late enough in its file that
+    /// its frames land inside the file frames they show, not on their
+    /// starts, where a reader shows the frame before. At 1.5x a 30 fps file
+    /// in a 30 fps project lands on a start every other frame, and the
+    /// smallest lead clears them all; a 29.97 fps file lands all over its
+    /// frames, so a lead may not clear every one, and any left near an
+    /// edge are the compositor's to decode.
+    func testAPictureAtAnotherSpeedLandsInsideItsFileFrames() {
+        func landing(_ fileRate: FrameRate, speed: Double) -> (lead: Time, near: Int) {
+            let timing = SourcePrivacyTiming((0..<150).map { Time(flicks: Int64($0) * fileRate.frameDuration.flicks) })
+            let segment = PlannedSegment(clipID: "clip_a", mediaID: "med_a", role: .picture, timeline: TimeRange(start: .zero, end: t(2)), sourceStart: .zero, speed: speed, freeze: false)
+            let lead = CompositionAssembler.speedLead(for: segment, timing: timing, frameDuration: FrameRate.fps30.frameDuration)
+            let placement = CompositionAssembler.SpeedPlacement(timeline: segment.timeline, sourceStart: .zero, speed: speed, lead: lead, timing: timing)
+            let near = (0..<60).filter { !placement.landsInside(at: Time.frames(Int64($0), at: .fps30)) }.count
+            return (lead, near)
+        }
+        XCTAssertEqual(landing(.fps30, speed: 1.5).lead, CompositionAssembler.speedMargin)
+        XCTAssertEqual(landing(.fps30, speed: 1.5).near, 0)
+        XCTAssertEqual(landing(.fps30, speed: 0.75).near, 0)
+        let ntsc = landing(FrameRate(30000, 1001), speed: 1.5)
+        XCTAssertLessThanOrEqual(ntsc.near, 3)
+        XCTAssertEqual(landing(.fps30, speed: 1).lead, .zero)
+    }
 }

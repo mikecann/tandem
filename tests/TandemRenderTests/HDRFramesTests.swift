@@ -39,6 +39,15 @@ final class HDRFramesTests: XCTestCase {
         return frame
     }
 
+    /// A freeze's or held frame's kept copy (`FrameRecovery.copy`) keeps
+    /// colour tags set not to carry over, so it's converted to SDR as the
+    /// frames playing around it are.
+    func testAKeptCopyOfAnHDRFrameWithAlphaIsStillConverted() throws {
+        let copy = try XCTUnwrap(FrameRecovery.copy(try frame(straight: false, tagsCarryOver: false)))
+        XCTAssertTrue(HDRFrames.isHDR(copy))
+        XCTAssertFalse(HDRFrames.isHDR(HDRFrames.shared.sdr(copy)))
+    }
+
     /// An HDR overlay with alpha (HEVC with alpha, ProRes 4444 tagged HLG)
     /// arrives as BGRA: it's converted too, keeps its alpha, and a half
     /// transparent pixel gets the same colour as an opaque one, whether its

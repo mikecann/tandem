@@ -52,7 +52,8 @@ public enum FrameScanner {
         let built = try await CompositionAssembler.build(ready)
         let tracks = try await built.composition.loadTracks(withMediaType: .video)
         guard !tracks.isEmpty else { return [] }
-        let timeline = TimeRange(start: .zero, end: built.duration)
+        // The frames an export of it has (`RenderPlanner.framesEnd`).
+        let timeline = TimeRange(start: .zero, end: RenderPlanner.framesEnd(of: built.duration))
         let wanted = ranges.compactMap { $0.intersection(timeline) }.filter { $0.duration > .zero }
         let pieces = QualityCheck.pieces(of: wanted, every: pieceLength)
         let leadIn = await hasHDR(built.composition, decoded: decodedFiles(built)) ? hdrLeadIn : .zero

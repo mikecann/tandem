@@ -1,5 +1,6 @@
 import XCTest
 import TandemCore
+import TandemMedia
 @testable import TandemRender
 
 /// Presets set the quality (codec, bitrate, resolution class) and the
@@ -239,5 +240,21 @@ final class ExportPlanTests: XCTestCase {
         XCTAssertEqual(ExportPlan.megabits(20_000_000), "20 Mbps")
         XCTAssertEqual(ExportPlan.megabits(11_300_000), "11.3 Mbps")
         XCTAssertEqual(ExportPlan.megabits(320_000), "0.3 Mbps")
+    }
+
+    /// An export of part of the timeline starts at the start of the frame
+    /// its range starts in. From between two frames, a clip at another
+    /// speed could show a frame of its file that no frame of the project
+    /// does, so one the privacy check never read.
+    func testAPartExportStartsOnAFrame() {
+        let project = Project(name: "Test", settings: canvas(320, 180), media: [], videoTracks: [], audioTracks: [])
+        let context = RenderContext(project: project, folder: ProjectFolder(root: URL(fileURLWithPath: NSTemporaryDirectory())))
+        func range(_ start: Double, _ end: Double) -> TimeRange {
+            let preset = ExportPreset(name: "Part", range: TimeRange(start: Time(seconds: start), end: Time(seconds: end)))
+            return ExportPipeline(context: context, preset: preset, output: URL(fileURLWithPath: "/tmp/part.mov"), progress: { _ in }).exportRange(t(10))
+        }
+        XCTAssertEqual(range(1.51, 2), TimeRange(start: Time.frames(45, at: .fps30), end: t(2)))
+        XCTAssertEqual(range(1.5, 2).start, Time.frames(45, at: .fps30))
+        XCTAssertEqual(range(-1, 2).start, .zero)
     }
 }

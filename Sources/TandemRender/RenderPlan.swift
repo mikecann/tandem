@@ -140,40 +140,36 @@ enum RenderPlanner {
         return snapped.isEmpty ? range : snapped
     }
 
-    /// Where a timeline that ends at `duration` stops: on the frame it's
-    /// within a millisecond of, either side.
-    ///
-    /// Under a millisecond short, the end moves on to the frame, as a
-    /// clip's end does (`onFrames`). Under a millisecond past one, it moves
-    /// back: what's left after that frame is a sliver too short to be a
-    /// frame of its own. An export's file keeps time in 600ths of a second,
-    /// so the sliver rounded away and nothing reading the file showed it,
-    /// while the check's readers, the privacy check and the player did
-    /// (0.7 ms past 1.04 s at 25 fps: 26 frames in the export, 27 read).
-    /// Projects at 29.97 fps end like this all the time, as every time
-    /// snaps to a 48 kHz sample and frames there fall between samples.
-    /// A whole timeline of under a millisecond keeps what it has.
-    static func end(of duration: Time, rate: FrameRate) -> Time {
-        let nearest = duration.roundedToFrame(rate)
-        guard nearest > .zero, abs(nearest.flicks - duration.flicks) <= Time.overlapTolerance.flicks else { return duration }
-        return nearest
-    }
+    /// The movie timescale exports are written in (`AVAssetWriter.movieTimeScale`),
+    /// 600ths of a second, which is AVFoundation's own default.
+    static let fileTimescale: Int64 = 600
 
-    /// `range` ending at `end` instead when it runs on less than a
-    /// millisecond past it: a clip or transition at the end of a timeline
-    /// that `end(of:rate:)` moved back. Ends further past (a transition's
-    /// handle beyond the last clip) stay.
-    static func endingBy(_ end: Time, _ range: TimeRange) -> TimeRange {
-        guard range.end > end, range.end - end <= Time.overlapTolerance else { return range }
-        return TimeRange(start: min(range.start, end), end: end)
+    /// Where the frames of a render that runs to `duration` end, as the
+    /// exported file keeps them: frames starting before this are in it.
+    ///
+    /// Where the frames an export keeps end. Its file keeps time in 600ths
+    /// of a second (`fileTimescale`), its end and each frame's start
+    /// rounded to the nearest: a frame is in it if its start rounds to
+    /// before the end, so starts up to half a 600th before the rounded end.
+    /// A last frame starting 0.7 ms past 1.04 s at 25 fps isn't in it (the
+    /// end rounds back to 1.04 s); one 1 ms past is (it rounds up to
+    /// 1.0417 s). At 29.97 fps a frame's start rounds too: frame 30 (1.001
+    /// s) rounds to 1.0017 s, so a timeline ending at 1.0017 s doesn't keep
+    /// it. Stills, the check's scan, the privacy check and the test of them
+    /// all count frames starting before this, so they read the frames the
+    /// file has. Nothing is cut from the render: clips and sound play on to
+    /// `duration`.
+    static func framesEnd(of duration: Time) -> Time {
+        let tick = Time.flicksPerSecond / fileTimescale
+        let rounded = (duration.flicks + tick / 2).floorDivided(by: tick) * tick
+        return min(duration, Time(flicks: rounded - tick / 2))
     }
 
     static func plan(_ project: Project, format: String?, assets: RenderAssets?) -> RenderPlan {
         var warnings = Warnings()
-        // The end moves onto the frame it's within a millisecond of
-        // (`end(of:rate:)`), and on if a picture runs on past it (below).
-        let end = end(of: project.duration, rate: project.settings.frameRate)
-        var duration = end
+        // The end moves onto its frame as the clips' ends do (`onFrames`),
+        // and further if a picture runs on past it (below).
+        var duration = onFrames(TimeRange(start: .zero, end: project.duration), rate: project.settings.frameRate).end
         let mediaByID = Dictionary(project.media.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
         // MARK: Video
@@ -188,7 +184,7 @@ enum RenderPlanner {
             // ends with the clips it plays over.
             windows[trackIndex] = trackWindows.map { ref in
                 var ref = ref
-                ref.window = endingBy(end, onFrames(ref.window, rate: project.settings.frameRate))
+                ref.window = onFrames(ref.window, rate: project.settings.frameRate)
                 return ref
             }
             let (heads, tails) = extensions(track, trackWindows)
@@ -262,9 +258,7 @@ enum RenderPlanner {
                 // the transition went on) plays its incoming clip from
                 // before 0, and placed from there that clip went missing,
                 // so a dissolve at the start faded from black.
-                visible = endingBy(end, TimeRange(start: max(visible.start, .zero), end: visible.end))
-                // Within the millisecond the timeline's end moved back over.
-                guard !visible.isEmpty else { continue }
+                visible = TimeRange(start: max(visible.start, .zero), end: visible.end)
                 // What it plays before its start, after moving onto frames.
                 let head = clip.start - visible.start
                 planned[trackIndex].append(PlannedClip(clip: clip, trackIndex: trackIndex, visible: visible))
@@ -382,11 +376,9 @@ enum RenderPlanner {
                 if !clip.freezeFrame {
                     head = min(head, Time(seconds: max(0, clip.sourceStart.seconds) / clip.speed))
                 }
-                // Not before the timeline starts, nor on through the
-                // millisecond its end moved back over, as pictures (above).
+                // Not before the timeline starts, as pictures (above).
                 head = min(head, clip.start)
-                let timeline = endingBy(end, TimeRange(start: clip.start - head, end: clip.end + tail))
-                guard !timeline.isEmpty else { continue }
+                let timeline = TimeRange(start: clip.start - head, end: clip.end + tail)
                 let headWindow = trackWindows.first { $0.transition.toClipID == clip.id }?.window
                 let tailWindow = trackWindows.first { $0.transition.fromClipID == clip.id }?.window
                 let previous = index > 0 ? enabled[index - 1] : nil
@@ -612,7 +604,7 @@ extension Effect {
     }
 }
 
-private extension Int64 {
+extension Int64 {
     /// Division rounding towards minus infinity.
     func floorDivided(by divisor: Int64) -> Int64 {
         let q = self / divisor

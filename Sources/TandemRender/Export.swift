@@ -231,7 +231,14 @@ final class ExportPipeline: @unchecked Sendable {
 
     func exportRange(_ duration: Time) -> TimeRange {
         guard let range = preset.range else { return TimeRange(start: .zero, duration: duration) }
-        let start = min(max(range.start, .zero), duration)
+        // From the start of the frame it starts in. Read from between two
+        // of the project's frames, every frame of the export falls between
+        // them too, where a clip at another speed can show a frame of its
+        // file that no frame of the project does, and so one the privacy
+        // check (reading the project's frames) never read.
+        let rate = context.project.settings.frameRate
+        let onFrame = Time.frames(max(range.start, .zero).frameIndex(at: rate), at: rate)
+        let start = min(onFrame, duration)
         return TimeRange(start: start, end: min(max(range.end, start), duration))
     }
 
@@ -349,7 +356,10 @@ final class ExportPipeline: @unchecked Sendable {
                 for (source, track, leftOut) in used {
                     // Frames left out of the composition are decoded directly.
                     guard track != nil, let map = source?.leading, !(leftOut?.contains(time) ?? false) else { continue }
-                    let media = Time(cmTime: clip.mediaTime(at: time))
+                    // Where the track is, which plays straight through a
+                    // hold (the compositor draws it): a reader starting
+                    // just after one is on the file's frames there.
+                    let media = Time(cmTime: clip.trackMediaTime(at: time))
                     guard let window = map.window(containing: media) else { continue }
                     let speed = max(clip.clip.speed, 0.0001)
                     let back = time - (media - window.start).scaled(by: 1 / speed) - instruction.scene.frameDuration
@@ -568,8 +578,14 @@ final class ExportPipeline: @unchecked Sendable {
             AVEncoderBitRateKey: preset.audioBitrate
         ])
         audioInput.expectsMediaDataInRealTime = false
+        // The file keeps time in 600ths of a second (`RenderPlanner.fileTimescale`),
+        // its end and its frames' starts, as AVFoundation would pick anyway;
+        // said here so the frames it keeps are the ones every reader of the
+        // timeline reads (`RenderPlanner.framesEnd`).
+        videoInput.mediaTimeScale = CMTimeScale(RenderPlanner.fileTimescale)
         writer.add(videoInput)
         writer.add(audioInput)
+        writer.movieTimeScale = CMTimeScale(RenderPlanner.fileTimescale)
         guard writer.startWriting() else { throw writer.error ?? RenderError.export("couldn't start writing") }
         writer.startSession(atSourceTime: range.start.cmTime)
 
@@ -672,6 +688,10 @@ final class ExportPipeline: @unchecked Sendable {
         let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
         writer.add(input)
+        // The file keeps time in 600ths of a second (`RenderPlanner.fileTimescale`),
+        // said here so the frames it keeps are the ones every reader of the
+        // timeline reads (`RenderPlanner.framesEnd`).
+        writer.movieTimeScale = CMTimeScale(RenderPlanner.fileTimescale)
         guard writer.startWriting() else { throw writer.error ?? RenderError.export("couldn't start writing") }
         writer.startSession(atSourceTime: range.start.cmTime)
         let frames = Int((range.duration.seconds * Double(AudioBuffers.sampleRate)).rounded())

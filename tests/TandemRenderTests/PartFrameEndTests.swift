@@ -119,15 +119,16 @@ final class PartFrameEndTests: XCTestCase {
         XCTAssertEqual(read.last, Time.frames(90, at: .fps30))
     }
 
-    /// A last frame of 0.7 ms, inside the millisecond: the timeline ends
-    /// on the frame before it (`RenderPlanner.end(of:rate:)`). The export
-    /// wrote it, but its file keeps time in 600ths of a second, so it
-    /// rounded away and nothing reading the file showed it, while the
-    /// check's scan and the privacy check read it.
-    func testASliverUnderAMillisecondIsLeftOutEverywhere() async throws {
+    /// A last frame of 0.7 ms: the exported file keeps time in 600ths of
+    /// a second, so its end rounds to 3.000 s and that frame isn't in it,
+    /// and every reader of the timeline reads to there
+    /// (`RenderPlanner.framesEnd`). The scans read it before: 90 frames in
+    /// the file, 91 read.
+    func testASliverTheFileRoundsAwayIsReadNowhere() async throws {
         let (media, project) = try await fixture(fade: false, length: Time(seconds: 3.0007))
         let file = try await exported(project, media)
-        XCTAssertEqual(file.pictures, 90, "frames 0 to 89")
+        let shown = try await PlaybackCheckTests.fileLooks(file.url)
+        XCTAssertEqual(shown.count, 90, "frames 0 to 89 in the file")
         let read = try await privacyFrames(project, media, range: TimeRange(start: t(2.5), end: project.duration))
         XCTAssertEqual(read.count, 15, "frames 75 to 89")
         XCTAssertEqual(read.last, Time.frames(89, at: .fps30))

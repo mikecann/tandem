@@ -39,30 +39,67 @@ final class PipelineTests: XCTestCase {
     /// At 1.5x, every other frame of a 30 fps project lands exactly on a
     /// frame's start in a 30 fps file (frame 50 is 2.5 s in, frame 75's
     /// start). Read as an export reads it, it showed the frame before
-    /// there (74), while a still showed 75; at 0.75x likewise. Each frame
-    /// shows the file's frame its time says, every way.
+    /// there (74), while a still showed 75. Each frame shows the file frame
+    /// its time says (`Clip.pictureTime`), paused and read alike: on a
+    /// file frame's start, just before or just after one (a 29.97 fps file
+    /// in a 30 fps project lands within 33 µs either side of them), from
+    /// an off-frame start in a 120 fps file, and running out at its end.
     func testAClipAtAnotherSpeedShowsTheSameFramesReadAsPaused() async throws {
+        struct Case {
+            var file: String
+            var speed: Double
+            var start = 0.0
+            var duration: Double
+            var rate = FrameRate.fps30
+        }
         let media = try TestMedia()
         try await indexMovie(media, seconds: 4)
-        let whole = CGRect(origin: .zero, size: size)
-        for speed in [1.5, 0.75] {
-            let clip = Clip(id: "clip_a", content: .media(mediaID: "med_i"), start: .zero, duration: t(1.7), speed: speed)
-            let project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_i", "index.mov", seconds: 4)])
+        try await media.movie("ntsc.mov", seconds: 4, ntsc: true, draw: { TestMedia.drawIndex($0 % 256, $1) })
+        try await media.movie("fast.mov", seconds: 2, fps: 120, draw: { TestMedia.drawIndex($0 % 256, $1) })
+        try await media.movie("fastntsc.mov", seconds: 2, fps: 120, ntsc: true, draw: { TestMedia.drawIndex($0 % 256, $1) })
+        let frames: [String: (frame: Time, count: Int)] = [
+            "index.mov": (Time.frames(1, at: .fps30), 120),
+            "ntsc.mov": (FrameRate(30000, 1001).frameDuration, 120),
+            "fast.mov": (Time.frames(1, at: FrameRate(120)), 240),
+            "fastntsc.mov": (FrameRate(120_000, 1001).frameDuration, 240)
+        ]
+        let cases = [
+            Case(file: "index.mov", speed: 1.5, duration: 1.7),
+            Case(file: "index.mov", speed: 0.75, duration: 1.7),
+            Case(file: "index.mov", speed: 0.75, start: 3.02, duration: 1.3),
+            Case(file: "ntsc.mov", speed: 1.5, duration: 2.5),
+            Case(file: "ntsc.mov", speed: 0.75, duration: 2),
+            Case(file: "ntsc.mov", speed: 0.5, duration: 2),
+            Case(file: "fast.mov", speed: 2, start: 0.0080833, duration: 0.9, rate: .fps60),
+            Case(file: "fastntsc.mov", speed: 1.5, start: 0.0080833, duration: 1.2, rate: .fps60)
+        ]
+        for c in cases {
+            let clip = Clip(id: "clip_a", content: .media(mediaID: "med_i"), start: .zero, duration: t(c.duration), sourceStart: t(c.start), speed: c.speed)
+            var project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_i", c.file, seconds: c.file.hasPrefix("fast") ? 2 : 4)])
+            project.settings.frameRate = c.rate
+            let saved = project.videoTracks[0].clips[0]
             let context = RenderContext(project: project, folder: media.projectFolder)
-            let expected = (0..<51).map { Int((Double($0) * speed).rounded(.down)) }
-            let stills = try await FrameRenderer(context: context).images(at: (0..<51).map { Time.frames(Int64($0), at: .fps30) })
-            XCTAssertEqual(stills.map { TestMedia.readIndex(Bitmap($0.image), in: whole) }, expected, "paused, at \(speed)x")
+            let file = frames[c.file]!
+            let times = (0..<Int(project.duration.frameIndex(at: c.rate))).map { Time.frames(Int64($0), at: c.rate) }
+            let expected = times.map { time in
+                let index = Int(saved.pictureTime(atTimelineTime: time, rate: c.rate).flicks / file.frame.flicks)
+                return min(index, file.count - 1) % 256
+            }
+            let label = "\(c.file) at \(c.speed)x from \(c.start) s"
+            let stills = try await FrameRenderer(context: context).images(at: times)
+            XCTAssertEqual(stills.map { TestMedia.readIndex(Bitmap($0.image), in: CGRect(origin: .zero, size: size)) }, expected, "paused, \(label)")
             let read = try await readIndexes(context)
-            XCTAssertEqual(read, expected, "read, at \(speed)x")
+            XCTAssertEqual(read, expected, "read, \(label)")
         }
     }
 
-    /// A frame held over a flash shows the file's frame the clip says it
-    /// holds, paused and read alike. It was a millisecond of the file
-    /// stretched on the track, ending at the held time, which is the frame
-    /// before that when the held time is a frame's start (as `holdFrame`
-    /// makes it in a clip on its file's frames), and which frame a reader
-    /// got from it could differ from a still's by several.
+    /// A frame held over a flash shows the same file frame paused and read
+    /// alike. It was a millisecond of the file stretched on the track,
+    /// ending at the held time, and which frame a reader got from it could
+    /// differ from a still's by several. What it shows is what holds always
+    /// have (`RenderedHold.shownTime`): the frame showing just before the
+    /// held time, the frame before it when that's a frame's start, as
+    /// `holdFrame` makes it in a clip on its file's frames.
     func testAHeldFrameShowsTheFrameItHoldsInEveryPath() async throws {
         let media = try TestMedia()
         try await indexMovie(media)
@@ -75,9 +112,9 @@ final class PipelineTests: XCTestCase {
         let context = RenderContext(project: project, folder: media.projectFolder)
         let whole = CGRect(origin: .zero, size: size)
         let stills = try await FrameRenderer(context: context).images(at: (13...19).map { Time.frames(Int64($0), at: .fps30) })
-        XCTAssertEqual(stills.map { TestMedia.readIndex(Bitmap($0.image), in: whole) }, [13, 14, 14, 14, 14, 18, 19], "paused")
+        XCTAssertEqual(stills.map { TestMedia.readIndex(Bitmap($0.image), in: whole) }, [13, 14, 13, 13, 13, 18, 19], "paused")
         let read = try await readIndexes(context)
-        XCTAssertEqual(Array(read[13...19]), [13, 14, 14, 14, 14, 18, 19], "read")
+        XCTAssertEqual(Array(read[13...19]), [13, 14, 13, 13, 13, 18, 19], "read")
     }
 
     /// A dissolve longer than twice the clip before it (trimmed after the

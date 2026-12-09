@@ -344,13 +344,14 @@ public enum PrivacyCheck {
         project: Project, ranges: [TimeRange], folder: ProjectFolder?, format: String? = nil, renderedEnd: Time? = nil, read: Reader
     ) async throws -> (problems: [CheckProblem], notes: [CheckProblem]) {
         let probe = folder.map(AlphaProbe.init)
-        let look = Look(probe: probe, format: format, plan: RenderPlanner.plan(project, format: format, assets: nil))
+        let plan = RenderPlanner.plan(project, format: format, assets: nil)
+        let look = Look(probe: probe, format: format, plan: plan)
         let rate = project.settings.frameRate
         let step = rate.frameDuration
-        // Where the export ends: on past the project's end while a picture
-        // runs on, or back on the frame it ends under a millisecond past
-        // (`RenderPlanner.end(of:rate:)`), whose sliver isn't a frame.
-        let rendered = renderedEnd ?? RenderPlanner.end(of: project.duration, rate: rate)
+        // Where the export's frames end: on past the project's end while a
+        // picture runs on, and short of a last frame the file rounds away
+        // (`RenderPlanner.framesEnd`).
+        let rendered = RenderPlanner.framesEnd(of: renderedEnd ?? plan.duration)
         let ranges = TimeRange.union(ranges.map { range in
             let from = max(.zero, Time.frames(range.start.frameIndex(at: rate), at: rate))
             let end: Time
