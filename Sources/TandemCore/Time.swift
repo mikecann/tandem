@@ -177,7 +177,7 @@ extension Time: Codable {
         let whole = Double(flicks / Time.flicksPerSecond)
         let fraction = Double(flicks % Time.flicksPerSecond) / Double(Time.flicksPerSecond)
         let base = abs(seconds) < 900_000 ? whole + (fraction * 10_000_000_000).rounded() / 10_000_000_000 : seconds
-        guard abs(seconds) < 1_099_511 else { return base }
+        guard abs(seconds) < 1_099_511.627776 else { return base }
         let step = max(1e-10, base.ulp)
         for nudge in Time.nudges {
             let written = base + nudge * step

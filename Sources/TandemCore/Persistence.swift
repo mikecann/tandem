@@ -342,6 +342,11 @@ public final class ProjectJournal: @unchecked Sendable {
         var current = project
         var currentRevision = revision
         for entry in pending {
+            // Also checked per entry, in case a newer Tandem appended
+            // between the scan above and this read.
+            if let schema = entry.schemaVersion, schema > Project.currentSchemaVersion {
+                throw EditError.invalid("Recovery stopped at edit \(entry.revision): a newer Tandem (schema \(schema)) made it. Open the project in that Tandem. Your saved project and journal are unchanged.")
+            }
             if let snapshot = entry.snapshot {
                 // A snapshot carries its own schema version.
                 let before = current
