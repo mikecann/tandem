@@ -165,8 +165,9 @@ extension Time: Codable {
     /// sample grid whose ten decimals land on a whole microsecond (three
     /// 29.97 fps frames are 0.1001 s) gets a tail of a third of a flick to
     /// read as itself, and every time is checked to read back before it's
-    /// written. Past about two months a Double can't hold a flick, and the
-    /// nearest that reads back is as close as it gets.
+    /// written. Past about twelve days (2^40 µs) a Double near a whole
+    /// microsecond can't be told from six decimals, so a time that far in
+    /// may read back on a sample, as every time did before.
     ///
     /// While an older Tandem's journaled edit replays (`readsOnSamples`),
     /// times are written as that Tandem wrote them, to six decimals, so
@@ -176,13 +177,17 @@ extension Time: Codable {
         let whole = Double(flicks / Time.flicksPerSecond)
         let fraction = Double(flicks % Time.flicksPerSecond) / Double(Time.flicksPerSecond)
         let base = abs(seconds) < 900_000 ? whole + (fraction * 10_000_000_000).rounded() / 10_000_000_000 : seconds
+        guard abs(seconds) < 1_099_511 else { return base }
         let step = max(1e-10, base.ulp)
-        for nudge in [0, 4, -4, 3, -3, 5, -5, 2, -2, 6, -6, 1, -1] as [Double] {
+        for nudge in Time.nudges {
             let written = base + nudge * step
             if Time.readFlicks(seconds: written) == flicks { return written }
         }
         return base
     }
+
+    /// Steps tried, nearest the tail first, until a time reads back.
+    private static let nudges: [Double] = [0, 4, -4, 3, -3, 5, -5, 2, -2, 6, -6, 1, -1]
 
     /// Reads saved seconds back. Six decimals or fewer is the nearest
     /// sample, as every older Tandem read it and as an agent types it

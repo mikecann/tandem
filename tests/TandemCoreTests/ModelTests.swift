@@ -39,8 +39,8 @@ final class TimeTests: XCTestCase {
         for text in ["0.000021", "12.345", "83.5", "0.033375", "12.345678", "0.033367", "0.1001"] {
             XCTAssertEqual(try exact.decode(Time.self, from: Data(text.utf8)), Time(seconds: Double(text)!), text)
         }
-        // A frame days into a timeline still comes back to the flick.
-        let late = Time.frames(149_850_164, at: FrameRate(30000, 1001))
+        // A frame eleven days into a timeline still comes back to the flick.
+        let late = Time.frames(29_970_000, at: FrameRate(30000, 1001)) + Time(flicks: 1)
         XCTAssertEqual(try exact.decode(Time.self, from: JSONEncoder().encode(late)), late)
     }
 
