@@ -130,6 +130,25 @@ final class FrameScannerTests: XCTestCase {
         XCTAssertEqual(start, ExportPipeline.onFrame(start, step: ntsc.frameDuration))
     }
 
+    /// Nine clips each holding their first frame for their whole second:
+    /// backing up from 8.5 s crosses all nine. It gave up after eight
+    /// steps, inside the first clip's hold.
+    func testABackedUpStartCrossesAsManyHoldsAsItTakes() async throws {
+        let media = try TestMedia()
+        try await media.movie("grey.mov", seconds: 3, draw: { _, c in TestMedia.fill(c, 0.5, 0.5, 0.5) })
+        let clips = (0..<9).map { index -> Clip in
+            var clip = Clip(id: "clip_\(index)", content: .media(mediaID: "med_g"), start: t(Double(index) + 0.01), duration: t(1), sourceStart: t(-1))
+            clip.holdEdges = true
+            return clip
+        }
+        var project = smallProject(video: [Track(kind: .video, name: "V1", clips: clips)], media: [media.item("med_g", "grey.mov", seconds: 3)])
+        let ntsc = FrameRate(30000, 1001)
+        project.settings.frameRate = ntsc
+        let built = try await CompositionAssembler.build(RenderContext(project: project, folder: media.projectFolder))
+        let start = ExportPipeline.readStart(ExportPipeline.onFrame(t(8.5), step: ntsc.frameDuration), composition: built.composition, instructions: built.videoComposition.instructions)
+        XCTAssertLessThan(start, t(0.01), "before the first clip's hold")
+    }
+
     /// When AVFoundation stalls anyway, the scan says so instead of waiting
     /// forever. Starting inside a held frame, which the scan no longer does,
     /// is a real stall to try it on: here a clip that runs out of file.

@@ -122,6 +122,19 @@ final class ZoomUpscalingTests: XCTestCase {
         XCTAssertNil(ZoomUpscaling.copy(for: segment, clip: zoomed, item: screen(), context: context, pictureStart: t(0.1)))
     }
 
+    /// A copy the segment couldn't play (it starts before the file's first
+    /// frame) isn't made: an export waited for it, then played the original.
+    func testNoCopyIsMadeForASegmentThatCantPlayIt() {
+        let zoomed = Clip(id: "clip_screen", content: .media(mediaID: "med_screen"), start: .zero, duration: t(4), sourceStart: .zero,
+                          video: VideoProperties(transform: Transform(scale: 1.8)))
+        let project = Project(name: "Zoom", settings: ProjectSettings(width: 3840, height: 2160, frameRate: .fps30), media: [screen()],
+                              videoTracks: [Track(kind: .video, name: "V1", clips: [zoomed])], audioTracks: [])
+        var context = RenderContext(project: project, folder: ProjectFolder(root: FileManager.default.temporaryDirectory))
+        context.upscalesZooms = true
+        XCTAssertEqual(ZoomUpscaling.wanted(context, range: nil).count, 1)
+        XCTAssertTrue(ZoomUpscaling.wanted(context, range: nil, pictureStarts: ["med_screen": t(0.033)]).isEmpty)
+    }
+
     /// Clips cut from one stretch of a take share a copy; one far off gets
     /// its own.
     func testNearbySpansJoin() {

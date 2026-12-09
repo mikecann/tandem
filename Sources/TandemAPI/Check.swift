@@ -450,12 +450,8 @@ extension TandemService {
                     // plays (a converted copy draws a tail a plan without
                     // it leaves out).
                     let framesEnd = await FrameRenderer.framesEnd(of: context)
-                    // Each from the frame showing at its start, which the
-                    // scan reads (`FrameScanner.scan`), so its piece keeps it.
-                    let rate = project.settings.frameRate
                     let pictureRanges = toCheck.map { range in
-                        let start = Time.frames(max(.zero, range.start).frameIndex(at: rate), at: rate)
-                        return TimeRange(start: start, end: range.end >= project.duration && framesEnd > range.end ? framesEnd : range.end)
+                        range.end >= project.duration && framesEnd > range.end ? TimeRange(start: range.start, end: framesEnd) : range
                     }
                     // Side by side: the screen recording on its own reads far
                     // less than the composite (no camera, no mattes), so it's

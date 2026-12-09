@@ -92,6 +92,9 @@ final class FrameRecovery: @unchecked Sendable {
     /// waits for it rather than decoding it again (a freeze asked for by
     /// several frames at once on the compositor's concurrent queue).
     private var decoding: [StillKey: DispatchGroup] = [:]
+    /// Counts `reset`s. A decode that started before one doesn't keep its
+    /// picture or reader after it, which would undo letting them go.
+    private var generation = 0
     private struct StillKey: Hashable {
         var path: String
         var asset: ObjectIdentifier
@@ -101,6 +104,9 @@ final class FrameRecovery: @unchecked Sendable {
     static let failureLife: TimeInterval = 2
 
     /// An open reader positioned just after the last frame it returned.
+    /// Its state is only touched by the one ask holding it (taken out of
+    /// `sessions`), or under `lock` while it's in the list; an ask takes
+    /// what it returns before putting it back.
     private final class Session {
         let path: String
         /// The file as loaded: a file replaced at the same path is a new
@@ -110,6 +116,9 @@ final class FrameRecovery: @unchecked Sendable {
         let reader: AVAssetReader
         let output: AVAssetReaderTrackOutput
         let end: CMTime
+        /// `FrameRecovery.generation` when it was opened: one opened before a
+        /// `reset` isn't kept after it.
+        var generation = 0
         /// The latest presentation time the last ask took a frame up to.
         var lastLimit: CMTime
         var current: CVPixelBuffer
@@ -194,8 +203,11 @@ final class FrameRecovery: @unchecked Sendable {
                 continue
             }
             if session.decodedFromStart || atFileStart {
+                // Taken before it's back in the list, where another ask
+                // can take it and move it on.
+                let frame = session.session.current
                 keepOutsideLock(session.session)
-                return session.session.current
+                return frame
             }
             // The first frames were undecodable leading frames, and so
             // may the wanted one have been: start further back.
@@ -227,7 +239,7 @@ final class FrameRecovery: @unchecked Sendable {
         let time = CMTimeAdd(clamped, ahead)
         let path = source.url.path
         let key = StillKey(path: path, asset: ObjectIdentifier(source.asset), alpha: source.alpha, flicks: Time(cmTime: time).flicks)
-        enum Found { case kept(CVPixelBuffer?), wait(DispatchGroup), decode(DispatchGroup) }
+        enum Found { case kept(CVPixelBuffer?), wait(DispatchGroup), decode(DispatchGroup, Int) }
         while true {
             let found: Found = lock.withLock {
                 if let index = stills.firstIndex(where: { $0.path == path && $0.asset === source.asset && $0.alpha == source.alpha && CMTimeCompare($0.time, time) == 0 }),
@@ -240,7 +252,7 @@ final class FrameRecovery: @unchecked Sendable {
                 let group = DispatchGroup()
                 group.enter()
                 decoding[key] = group
-                return .decode(group)
+                return .decode(group, generation)
             }
             switch found {
             case .kept(let pixels): return pixels
@@ -248,7 +260,7 @@ final class FrameRecovery: @unchecked Sendable {
                 // Then it's kept, or failed and kept as a failure: look again.
                 group.wait()
                 continue
-            case .decode(let group):
+            case .decode(let group, let started):
                 defer {
                     lock.withLock { decoding[key] = nil }
                     group.leave()
@@ -259,8 +271,9 @@ final class FrameRecovery: @unchecked Sendable {
                 let copy = decoded.flatMap(Self.copy)
                 if let decoded, copy == nil { return decoded }
                 lock.withLock {
-                    // Switched off meanwhile: nothing was tried, so nothing failed.
-                    guard isEnabled else { return }
+                    // Switched off meanwhile: nothing was tried, so nothing
+                    // failed. Reset meanwhile: what was let go stays gone.
+                    guard isEnabled, generation == started else { return }
                     let now = Date()
                     stills.removeAll { ($0.path == path && $0.alpha == source.alpha && CMTimeCompare($0.time, time) == 0)
                         || ($0.pixels == nil && now.timeIntervalSince($0.at) > Self.failureLife) }
@@ -323,15 +336,21 @@ final class FrameRecovery: @unchecked Sendable {
     }
 
     /// Takes an open reader of `source`'s file that can go on to `time`
-    /// (`canContinue`) out of the list, for one ask to use; the latest
-    /// used first. Under `lock`. One that can't is left for the ask it
+    /// (`canContinue`) out of the list, for one ask to use: the one closest
+    /// behind it. Under `lock`. One that can't is left for the ask it
     /// suits: taking it and cancelling it, two layers or readers in one
-    /// file each threw away the other's reader on every frame.
+    /// file each threw away the other's reader on every frame; and the
+    /// closest, as a stream at 6 s could take the reader a stream at 5 s
+    /// had just used (it reads 2 s on), leaving that one behind every
+    /// reader there was.
     private func takeSession(for source: SourceTrack, to time: CMTime, limit: CMTime) -> Session? {
-        guard let index = sessions.lastIndex(where: {
-            $0.path == source.url.path && $0.asset === source.asset && $0.alpha == source.alpha && Self.canContinue($0, source, to: time, limit: limit)
-        }) else { return nil }
-        return sessions.remove(at: index)
+        var best: Int?
+        for (index, session) in sessions.enumerated()
+        where session.path == source.url.path && session.asset === source.asset && session.alpha == source.alpha && Self.canContinue(session, source, to: time, limit: limit) {
+            if let current = best, CMTimeCompare(sessions[current].lastLimit, session.lastLimit) >= 0 { continue }
+            best = index
+        }
+        return best.map { sessions.remove(at: $0) }
     }
 
     /// Whether an open reader can give the frame at `time`, looking to
@@ -408,6 +427,7 @@ final class FrameRecovery: @unchecked Sendable {
         // a first frame later than the start means frames there failed.
         let decodedFromStart = first.map { CMTimeCompare($0, CMTimeAdd(start, Self.tolerance)) <= 0 } ?? false
         let session = Session(path: source.url.path, asset: source.asset, alpha: source.alpha, reader: reader, output: output, end: end, time: limit, current: best, pending: pending)
+        session.generation = lock.withLock { generation }
         return (session, decodedFromStart)
     }
 
@@ -417,6 +437,8 @@ final class FrameRecovery: @unchecked Sendable {
     /// they're cancelled after the lock is let go.
     private func keepOutsideLock(_ session: Session) {
         let dropped: [Session] = lock.withLock {
+            // Opened before a reset: let go, as the reset meant.
+            guard session.generation == generation else { return [session] }
             var dropped = sessions.filter { $0.path == session.path && $0.asset !== session.asset }
             sessions.removeAll { $0.path == session.path && $0.asset !== session.asset }
             sessions.append(session)
@@ -434,6 +456,7 @@ final class FrameRecovery: @unchecked Sendable {
             let dropped = sessions
             sessions.removeAll()
             stills.removeAll()
+            generation += 1
             return dropped
         }
         dropped.forEach { $0.reader.cancelReading() }

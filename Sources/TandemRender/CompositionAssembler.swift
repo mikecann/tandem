@@ -166,20 +166,8 @@ enum CompositionAssembler {
         let clips = Dictionary(project.videoTracks.flatMap(\.clips).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let frameDuration = project.settings.frameRate.frameDuration
 
-        // Where each zoomed file's own picture starts. Its copy holds black
-        // before the first frame of its stretch, where the file itself (and
-        // `FrameRecovery`, and so the privacy check) shows its first
-        // picture: a picture asking for a time before the file's video
-        // starts plays the original.
-        var pictureStarts: [String: Time] = [:]
-        if context.upscalesZooms {
-            for segment in plan.videoSegments where segment.role == .picture && pictureStarts[segment.mediaID] == nil {
-                guard let item = media[segment.mediaID], let clip = clips[segment.clipID],
-                      ZoomUpscaling.wants(clip, item: item, canvas: context.renderSize, format: context.format),
-                      let loaded = try? await SourceCache.shared.source(for: context.folder.url(for: item)) else { continue }
-                pictureStarts[item.id] = Time(cmTime: loaded.videoRange.start)
-            }
-        }
+        // Where each zoomed file's own picture starts (`ZoomUpscaling.copy`).
+        let pictureStarts = context.upscalesZooms ? await ZoomUpscaling.pictureStarts(context, plan: plan) : [:]
 
         // Which file each segment reads.
         func url(for segment: PlannedSegment) -> URL? {
@@ -237,6 +225,8 @@ enum CompositionAssembler {
         var matteSources: [String: SourceTrack] = [:]
         var pictureRecovery: [String: TimeRange] = [:]
         var matteRecovery: [String: TimeRange] = [:]
+        // Clips whose matte segment left their holds out (`SceneClip.matteFollowsHolds`).
+        var matteUnheld: Set<String> = []
         for segment in plan.videoSegments.sorted(by: { $0.timeline.start < $1.timeline.start }) {
             guard let u = url(for: segment), let source = sources[u] else { continue }
             guard let assetTrack = source.video else {
@@ -281,6 +271,7 @@ enum CompositionAssembler {
                     matteTransforms[segment.clipID] = source.preferredTransform
                     matteSources[segment.clipID] = direct
                     matteRecovery[segment.clipID] = bad?.timeline
+                    if segment.holds.isEmpty { matteUnheld.insert(segment.clipID) }
                 }
             } catch {
                 warnings.add("Couldn't place \(u.lastPathComponent) for clip \(segment.clipID): \(error)")
@@ -408,6 +399,7 @@ enum CompositionAssembler {
         for (id, source) in matteSources { sceneClips[id]?.matte = source }
         for (id, range) in pictureRecovery { sceneClips[id]?.pictureRecovery = range }
         for (id, range) in matteRecovery { sceneClips[id]?.matteRecovery = range }
+        for id in matteUnheld { sceneClips[id]?.matteFollowsHolds = false }
         let canvas = context.renderSize
         let scene = RenderScene(
             canvas: canvas, frameDuration: frameDuration, format: context.format,

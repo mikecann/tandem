@@ -30,7 +30,9 @@ final class PipelineTests: XCTestCase {
         XCTAssertTrue(reader.startReading())
         var indexes: [Int] = []
         while let sample = output.copyNextSampleBuffer() {
-            guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
+            // A frame missing fails, rather than moving every later index
+            // to the wrong position.
+            let pixels = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample), "a frame with no picture at \(CMSampleBufferGetPresentationTimeStamp(sample).seconds) s")
             indexes.append(TestMedia.readIndex(Bitmap(CIImage(cvPixelBuffer: pixels), size: size), in: CGRect(origin: .zero, size: size)))
         }
         return indexes
@@ -341,6 +343,40 @@ final class PipelineTests: XCTestCase {
         let frame = try await grab(RenderContext(project: project, folder: media.projectFolder, assets: assets), 1)
         assertColor(frame[60, 90], [0, 0, 255], tolerance: 8)
         assertColor(frame[260, 90], [255, 0, 0], tolerance: 8)
+    }
+
+    /// A matte stretch made before the matte job took holds in starts after
+    /// the frame a hold shows (2 s, the hold showing 1.999 s), with a blank
+    /// lead-in before it. The clip is still cut out from it, and over the
+    /// hold the matte follows the frames playing under it: asked for the
+    /// held frame, it gave the blank lead-in and the subject vanished.
+    func testAHoldMissingFromAnOldMatteStretchKeepsItsSubject() async throws {
+        let media = try TestMedia()
+        try await media.movie("red.mov", seconds: 4, draw: { TestMedia.fill($1, 1, 0, 0) })
+        try await media.movie("blue.mov", seconds: 4, draw: { TestMedia.fill($1, 0, 0, 1) })
+        // The stretch from 2 s: blank before it, the left half after.
+        let stretch = try await media.movie("stretch.mov", seconds: 4, size: CGSize(width: 160, height: 90), draw: { frame, c in
+            TestMedia.fill(c, 0, 0, 0, size: CGSize(width: 160, height: 90))
+            guard frame >= 60 else { return }
+            c.setFillColor(CGColor(gray: 1, alpha: 1))
+            c.fill(CGRect(x: 0, y: 0, width: 80, height: 90))
+        })
+        let screen = Clip(id: "clip_s", content: .media(mediaID: "med_r"), start: .zero, duration: t(1.5))
+        var camera = Clip(id: "clip_c", content: .media(mediaID: "med_b"), start: .zero, duration: t(1.5), sourceStart: t(2.5),
+                          video: VideoProperties(cutout: Cutout(edgeFeather: 0)))
+        camera.holds = [HeldFrame(source: TimeRange(start: t(2.5), end: t(3)), frame: t(2))]
+        let project = smallProject(
+            video: [Track(kind: .video, name: "Screen", clips: [screen]), Track(kind: .video, name: "Camera", clips: [camera])],
+            media: [media.item("med_r", "red.mov", seconds: 4), media.item("med_b", "blue.mov", seconds: 4)]
+        )
+        let assets = FakeAssets()
+        assets.matteSpans["med_b"] = [(UpscaleSpan(start: 2, end: 4), stretch)]
+        let context = RenderContext(project: project, folder: media.projectFolder, assets: assets)
+        for seconds in [0.2, 1.0] {
+            let frame = try await grab(context, seconds)
+            assertColor(frame[60, 90], [0, 0, 255], tolerance: 8)
+            assertColor(frame[260, 90], [255, 0, 0], tolerance: 8)
+        }
     }
 
     func testCutoutUsesTheMatteMadeInItsMode() async throws {

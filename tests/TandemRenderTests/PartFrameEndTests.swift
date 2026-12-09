@@ -193,10 +193,3 @@ final class PartFrameEndTests: XCTestCase {
         XCTAssertEqual(frames.count, 90, "frames 0 to 89")
     }
 }
-
-final class LockedTimes: @unchecked Sendable {
-    private let lock = NSLock()
-    private var times: [Time] = []
-    var value: [Time] { lock.withLock { times } }
-    func set(_ new: [Time]) { lock.withLock { times = new } }
-}

@@ -241,6 +241,17 @@ final class RandomAccessTests: XCTestCase {
         }
         XCTAssertEqual(recovery.readersOpened, 2, "one reader a layer")
 
+        // Under the 2 s a reader reads on: 6 s took the reader 5 s had just
+        // used, and 5 s was then behind every reader there was.
+        let close = FrameRecovery()
+        for frame in 0..<30 {
+            for start in [5, 6] {
+                let pixels = try XCTUnwrap(close.frame(source, at: CMTime(value: CMTimeValue(start * 30 + frame), timescale: 30)))
+                XCTAssertEqual(TestMedia.readIndex(Bitmap(CIImage(cvPixelBuffer: pixels), size: CGSize(width: 320, height: 180)), in: whole), (start * 30 + frame) % 256)
+            }
+        }
+        XCTAssertLessThanOrEqual(close.readersOpened, 2, "one reader a layer")
+
         let parallel = FrameRecovery()
         let missing = LockedTimes()
         DispatchQueue.concurrentPerform(iterations: 4) { reader in

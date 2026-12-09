@@ -42,7 +42,9 @@ enum ZoomUpscaling {
     /// they overlap or nearly meet. A take cut tightly into several zoomed
     /// clips then makes one copy rather than several that each redo the
     /// seconds they share.
-    static func wanted(_ context: RenderContext, range: TimeRange?) -> [(item: MediaItem, span: UpscaleSpan)] {
+    /// `pictureStarts`: segments `copy` would refuse (`pictureStarts`) get
+    /// none, so an export doesn't wait on a copy it then plays around.
+    static func wanted(_ context: RenderContext, range: TimeRange?, pictureStarts: [String: Time] = [:]) -> [(item: MediaItem, span: UpscaleSpan)] {
         let project = context.project
         let canvas = context.renderSize
         let clips = Dictionary(project.videoTracks.flatMap(\.clips).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -52,7 +54,8 @@ enum ZoomUpscaling {
         for segment in plan.videoSegments where segment.role == .picture {
             if let range, segment.timeline.end <= range.start || segment.timeline.start >= range.end { continue }
             guard let clip = clips[segment.clipID], let item = project.media(segment.mediaID),
-                  wants(clip, item: item, canvas: canvas, format: context.format) else { continue }
+                  wants(clip, item: item, canvas: canvas, format: context.format),
+                  sourceRange(of: segment).start >= pictureStarts[item.id] ?? .zero else { continue }
             spans[item.id, default: []].append(span(for: segment))
             items[item.id] = item
         }
@@ -96,12 +99,33 @@ enum ZoomUpscaling {
         return result
     }
 
+    /// Where each zoomed file's own picture starts: its first frame's
+    /// time, from its frame table, or where its video track starts. Its
+    /// copy holds black before the first frame of its stretch, where the
+    /// file itself (and `FrameRecovery`, and so the privacy check) shows
+    /// its first picture; a picture asking for a time before this plays the
+    /// original (`copy`).
+    static func pictureStarts(_ context: RenderContext, plan: RenderPlan) async -> [String: Time] {
+        let media = Dictionary(context.project.media.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let clips = Dictionary(context.project.videoTracks.flatMap(\.clips).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var starts: [String: Time] = [:]
+        for segment in plan.videoSegments where segment.role == .picture && starts[segment.mediaID] == nil {
+            guard let item = media[segment.mediaID], let clip = clips[segment.clipID],
+                  wants(clip, item: item, canvas: context.renderSize, format: context.format),
+                  let loaded = try? await SourceCache.shared.source(for: context.folder.url(for: item)) else { continue }
+            var start = Time(cmTime: loaded.videoRange.start)
+            if case .samples(let times) = loaded.timing, let first = times.first { start = max(start, first) }
+            starts[item.id] = start
+        }
+        return starts
+    }
+
     /// The copy a picture segment plays from, when its clip wants one and
     /// a copy covering the segment has been made. Not when the segment
-    /// shows a time before `pictureStart`, where the file's video track
-    /// starts (a recording whose sound starts first, or a hold of its
-    /// first frame): the file shows its first picture there, and the copy
-    /// the black it holds before its frames.
+    /// shows a time before `pictureStart`, where the file's picture starts
+    /// (`pictureStarts`; a recording whose sound starts first, or a hold of
+    /// its first frame): the file shows its first picture there, while the
+    /// copy holds black before its frames.
     static func copy(for segment: PlannedSegment, clip: Clip, item: MediaItem, context: RenderContext, pictureStart: Time) -> URL? {
         guard context.upscalesZooms, wants(clip, item: item, canvas: context.renderSize, format: context.format) else { return nil }
         let range = sourceRange(of: segment)
@@ -109,18 +133,18 @@ enum ZoomUpscaling {
         return context.assets?.upscaledURL(for: item, covering: range)
     }
 
-    static func missingCopies(_ context: RenderContext, range: TimeRange?) -> [(item: MediaItem, span: UpscaleSpan)] {
+    static func missingCopies(_ context: RenderContext, range: TimeRange?, pictureStarts: [String: Time] = [:]) -> [(item: MediaItem, span: UpscaleSpan)] {
         guard context.upscalesZooms, let analysis = context.analysis else { return [] }
-        return wanted(context, range: range).filter { analysis.upscaledURL(for: $0.item, covering: $0.span.timeRange) == nil }
+        return wanted(context, range: range, pictureStarts: pictureStarts).filter { analysis.upscaledURL(for: $0.item, covering: $0.span.timeRange) == nil }
     }
 
     /// Makes the copies an export of `range` needs, one after another, and
     /// waits for them. `progress` goes from 0 to 1 over the ones missing.
     /// Returns what couldn't be made.
-    static func prepare(_ context: RenderContext, range: TimeRange?, priority: JobPriority = .interactive, cancelled: @escaping @Sendable () -> Bool = { false },
-                        progress: @escaping @Sendable (Double) -> Void) async -> [String] {
+    static func prepare(_ context: RenderContext, range: TimeRange?, pictureStarts: [String: Time] = [:], priority: JobPriority = .interactive,
+                        cancelled: @escaping @Sendable () -> Bool = { false }, progress: @escaping @Sendable (Double) -> Void) async -> [String] {
         guard context.upscalesZooms, let analysis = context.analysis else { return [] }
-        let missing = missingCopies(context, range: range)
+        let missing = missingCopies(context, range: range, pictureStarts: pictureStarts)
         var notes: [String] = []
         for (index, copy) in missing.enumerated() {
             if cancelled() { break }

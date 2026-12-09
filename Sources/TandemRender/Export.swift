@@ -142,19 +142,21 @@ final class ExportPipeline: @unchecked Sendable {
         // rounds away) is refused before anything is made for it (zoom
         // copies), not after the encoder found it had nothing to write.
         // The plan's end is the built composition's.
+        var pictureStarts: [String: Time] = [:]
         if !audioOnly {
-            let duration = RenderPlanner.plan(ready.project, format: ready.format, assets: ready.assets).duration
-            let range = exportRange(duration)
-            if range.duration > .zero, !Self.pictureTimes(from: range.start, range: range, duration: duration, rate: context.project.settings.frameRate).writes {
+            let plan = RenderPlanner.plan(ready.project, format: ready.format, assets: ready.assets)
+            let range = exportRange(plan.duration)
+            if range.duration > .zero, !Self.pictureTimes(from: range.start, range: range, duration: plan.duration, rate: context.project.settings.frameRate).writes {
                 throw RenderError.export("\(range.start) to \(range.end) is too short to hold a frame of the video. Export a longer stretch, or just its sound.")
             }
+            pictureStarts = await ZoomUpscaling.pictureStarts(ready, plan: plan)
         }
         // Sharpened copies for zooms into screen recordings: the first half
         // of the bar when any are missing, as they take a while.
         // A sound-only export draws no frames.
-        if !audioOnly, !ZoomUpscaling.missingCopies(ready, range: preset.range).isEmpty {
+        if !audioOnly, !ZoomUpscaling.missingCopies(ready, range: preset.range, pictureStarts: pictureStarts).isEmpty {
             notes += await timed("upscale") {
-                await ZoomUpscaling.prepare(ready, range: preset.range, priority: waiting ? .interactive : .timeline, cancelled: { [weak self] in self?.isCancelled ?? true }) { self.report(0.5 * $0) }
+                await ZoomUpscaling.prepare(ready, range: preset.range, pictureStarts: pictureStarts, priority: waiting ? .interactive : .timeline, cancelled: { [weak self] in self?.isCancelled ?? true }) { self.report(0.5 * $0) }
             }
             try throwIfCancelled()
             lock.withLock { progressFloor = 0.5 }
@@ -350,8 +352,17 @@ final class ExportPipeline: @unchecked Sendable {
     /// frame.
     static func readStart(_ start: Time, composition: AVComposition, instructions: [any AVVideoCompositionInstructionProtocol]) -> Time {
         var time = start
-        for _ in 0..<8 {
-            guard let instruction = instructions.first(where: { CMTimeRangeContainsTime($0.timeRange, time: time.cmTime) }) as? TandemInstruction else { break }
+        // Until it settles: each step backs up, so it ends at the latest at
+        // 0. It gave up after 8, and nine clips each holding their first
+        // frame left it inside the first one's hold. Past the cap (which
+        // a real timeline doesn't reach), the timeline's start, where
+        // nothing is behind.
+        var settled = false
+        for _ in 0..<10_000 {
+            guard let instruction = instructions.first(where: { CMTimeRangeContainsTime($0.timeRange, time: time.cmTime) }) as? TandemInstruction else {
+                settled = true
+                break
+            }
             var earliest = time
             for layer in instruction.stack.flatMap(\.layers) {
                 guard let clip = instruction.scene.clips[layer.clipID], !clip.clip.freezeFrame else { continue }
@@ -378,7 +389,10 @@ final class ExportPipeline: @unchecked Sendable {
                     earliest = min(earliest, held)
                 }
             }
-            if earliest >= time { break }
+            if earliest >= time {
+                settled = true
+                break
+            }
             // On a project frame, as reading starts (a reader's frames step
             // on from its start), and checked again there: moved onto a
             // frame only afterwards, a start backed up to an edge between
@@ -386,7 +400,7 @@ final class ExportPipeline: @unchecked Sendable {
             // into the held frame or leading frames before that edge.
             time = onFrame(earliest, step: instruction.scene.frameDuration)
         }
-        return time
+        return settled ? time : .zero
     }
 
     /// The start of the project frame `time` is in (frames `step` long),

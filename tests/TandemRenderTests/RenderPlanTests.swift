@@ -326,7 +326,8 @@ final class RenderPlanTests: XCTestCase {
     }
 
     /// Frames end where the exported file's do (`RenderPlanner.framesEnd`):
-    /// the render's end rounded to 600ths of a second, if that's earlier.
+    /// the render's end rounded to the nearest 600th of a second, less half
+    /// a 600th, as a frame whose start rounds to the end isn't in the file.
     /// A last frame starting in what rounds away isn't one; one the end
     /// rounds up past is.
     func testFramesEndWhereTheExportedFileKeepsThem() throws {

@@ -36,6 +36,20 @@ struct SceneClip {
     /// it sorts and moves holds onto frames, and is asked for several
     /// times a frame.
     var cachedHolds: [RenderedHold]?
+    /// False when the clip's matte is a stretch that misses its held frames
+    /// (made before the matte job took holds in, `RenderPlanner.plan`): the
+    /// matte then follows the frames playing under the holds. Asked for at
+    /// the held frame, it gave the stretch's blank lead-in, and the subject
+    /// vanished for the whole hold.
+    var matteFollowsHolds = true
+
+    /// This clip as its matte is drawn (`matteFollowsHolds`).
+    var forMatte: SceneClip {
+        guard !matteFollowsHolds else { return self }
+        var unheld = self
+        unheld.cachedHolds = []
+        return unheld
+    }
 
     /// The clip's held stretches on the timeline (`Clip.renderedHolds`).
     func renderedHolds() -> [RenderedHold] {
@@ -363,7 +377,7 @@ struct FrameComposer {
 
         var cutOut = false
         if let cutout = video.cutout, cutout.enabled, let track = ref.matteTrack,
-           let matte = frame(track, sceneClip.matte, sceneClip.matteRecovery, sceneClip, at: time, sources: sources) {
+           let matte = frame(track, sceneClip.matte, sceneClip.matteRecovery, sceneClip.forMatte, at: time, sources: sources) {
             image = Self.cutout(image, matte: Self.oriented(matte, sceneClip.matteTransform), settings: cutout, displaySize: size, unit: unit, layerScale: total)
             cutOut = true
         }

@@ -45,11 +45,17 @@ struct CheckCache: Sendable {
     /// The scan of `ranges`, from the cache where each piece is there and
     /// from `render` for the rest (the missing pieces, joined where they
     /// touch), which are then kept. `framesEnd` is where the render's
-    /// frames end (`FrameRenderer.framesEnd`).
+    /// frames end (`FrameRenderer.framesEnd`). Each range is read from the
+    /// frame showing at its start, as the scan reads it
+    /// (`FrameScanner.scan`), so the piece starting there keeps that frame:
+    /// from 1.010 s, the frame at 1.000 s was read and then dropped as
+    /// outside the piece, the composite's and the screen recording's alike.
     func scan(
         project: Project, analysis: AnalysisSource, ranges: [TimeRange], framesEnd end: Time, width: Int, scanlines: Bool,
         render: @Sendable ([TimeRange]) async throws -> [FrameStats]
     ) async throws -> [FrameStats] {
+        let rate = project.settings.frameRate
+        let ranges = ranges.map { TimeRange(start: Time.frames(max(.zero, $0.start).frameIndex(at: rate), at: rate), end: $0.end) }
         let pieces = QualityCheck.pieces(of: ranges, every: FrameScanner.pieceLength)
         let keys = pieces.map { key(for: $0, project: project, analysis: analysis, width: width, scanlines: scanlines, framesEnd: end) }
         var found: [[FrameStats]?] = keys.map(load)

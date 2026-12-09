@@ -196,3 +196,12 @@ func playerFrame(_ context: RenderContext, at time: Time) async throws -> Bitmap
     }
     return try XCTUnwrap(nil, "the player showed nothing at \(time.seconds) s")
 }
+
+/// Times collected from several threads (a reader's callbacks, parallel
+/// readers), for tests.
+final class LockedTimes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var times: [Time] = []
+    var value: [Time] { lock.withLock { times } }
+    func set(_ new: [Time]) { lock.withLock { times = new } }
+}
