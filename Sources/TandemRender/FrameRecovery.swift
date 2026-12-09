@@ -384,6 +384,9 @@ final class FrameRecovery: @unchecked Sendable {
     }
 
     private func open(_ source: SourceTrack, from start: CMTime, to time: CMTime, limit: CMTime) -> (session: Session, decodedFromStart: Bool)? {
+        // Taken before reading: a reset while this decodes makes the reader
+        // stale, so it mustn't look as new as the reset.
+        let openedIn = lock.withLock { generation }
         lock.withLock { openCount += 1 }
         guard let reader = try? AVAssetReader(asset: source.asset) else { return nil }
         let end = CMTimeMinimum(source.timeRange.end, CMTimeAdd(time, CMTime(seconds: Self.readAhead, preferredTimescale: 600)))
@@ -427,7 +430,7 @@ final class FrameRecovery: @unchecked Sendable {
         // a first frame later than the start means frames there failed.
         let decodedFromStart = first.map { CMTimeCompare($0, CMTimeAdd(start, Self.tolerance)) <= 0 } ?? false
         let session = Session(path: source.url.path, asset: source.asset, alpha: source.alpha, reader: reader, output: output, end: end, time: limit, current: best, pending: pending)
-        session.generation = lock.withLock { generation }
+        session.generation = openedIn
         return (session, decodedFromStart)
     }
 

@@ -359,6 +359,12 @@ final class ExportPipeline: @unchecked Sendable {
         // nothing is behind.
         var settled = false
         for _ in 0..<10_000 {
+            // At the timeline's start nothing is behind it, and `onFrame`
+            // can't move a start before 0, so it would never settle.
+            if time <= .zero {
+                settled = true
+                break
+            }
             guard let instruction = instructions.first(where: { CMTimeRangeContainsTime($0.timeRange, time: time.cmTime) }) as? TandemInstruction else {
                 settled = true
                 break
