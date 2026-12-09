@@ -477,14 +477,8 @@ final class PlaybackCheckTests: XCTestCase {
     /// Seeds that fail for bugs this check found and that aren't fixed
     /// yet (9 Dec 2026), skipped unless replayed with TANDEM_PLAYBACK_SEED.
     /// Take a seed out once its bug is fixed. Other seeds fail the same
-    /// ways in deep runs until then. Four kinds so far:
+    /// ways in deep runs until then. Two kinds left:
     ///
-    /// - Held frames (`holdFrame`) and speed changes: the export and the
-    ///   check's readers (AVAssetReader) pick a different frame of the file
-    ///   from the stills and the player (AVAssetImageGenerator, AVPlayer),
-    ///   or the player playing holds a held frame longer than the export.
-    ///   Held frames are still a stretched slice of one sample on the
-    ///   composition's track, which freezes stopped being in #133.
     /// - A timeline ending under a millisecond past a frame: the export
     ///   leaves out that sliver of a last frame, while the player and both
     ///   check readers have it. `RenderPlanner.onFrames` only moves an end
@@ -492,18 +486,6 @@ final class PlaybackCheckTests: XCTestCase {
     /// - A transition longer than the clips either side, reaching back
     ///   before 0: the incoming clip isn't drawn at frame 0 in any path.
     static let knownFailures: [UInt64: String] = [
-        // The smallest: one clip of a 30 fps file at 1.5x from its start,
-        // 0 to 1.7 s, in a 30 fps project. No held frame needed.
-        1: "at 1.5x, the export and the check's readers show the file's frame 74 at 1.6667 s (2.5 s into the file, frame 75's start), the stills and the player frame 75",
-        3: "playing, the player shows a 0.5x clip's held frame (over its first 0.046 s) a frame longer than the export does, at 1.24 s",
-        // Shrunk: one clip of an 8-bit HLG file, 0 to 0.5339 s at 29.97
-        // fps, from 1.3333 s, holding 1.3333 over 1.3333 to 1.3867 s.
-        33: "a held frame: at 0.2336 s the export and the check scan show the file's frame 44, the still and the player 47",
-        // Shrunk: one clip of a 30 fps file at 2x from 0, 0 to 0.4833 s
-        // at 60 fps, holding 0 over its first 0.0967 s of the file.
-        53: "playing, the player shows a 2x clip's held frame at 0.05 s, where the export has moved on to the file's frame 3",
-        // Each part on its own passes: the PiP, the freezes and the hold.
-        12: "a held frame ending at 0.56 s in a 60 fps file's clip after a run of freezes, under a picture in picture: the export and the check scan show the file's frame 55, the still and the player 63",
         // One clip from 0 to 1.0407 s at 25 fps is enough.
         5: "a timeline ending 0.7 ms past a frame (1.0407 s at 25 fps): the export writes 26 frames, the check and the privacy check read 27",
         // Shrunk: a 0.5x freeze from 0.0334 to 0.0674 s at 29.97 fps.

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import XCTest
 import TandemCore
 @testable import TandemMedia
@@ -15,6 +16,68 @@ final class PipelineTests: XCTestCase {
 
     func indexMovie(_ media: TestMedia, seconds: Double = 3) async throws {
         try await media.movie("index.mov", seconds: seconds, draw: { TestMedia.drawIndex($0, $1) })
+    }
+
+    /// The file frame index of every frame an AVAssetReader reads through
+    /// the composition, as an export and `tandem check` read it.
+    func readIndexes(_ context: RenderContext) async throws -> [Int] {
+        let built = try await CompositionAssembler.build(context)
+        let reader = try AVAssetReader(asset: built.composition)
+        let output = AVAssetReaderVideoCompositionOutput(videoTracks: try await built.composition.loadTracks(withMediaType: .video),
+                                                         videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        output.videoComposition = FrameScanner.scanComposition(built)
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        var indexes: [Int] = []
+        while let sample = output.copyNextSampleBuffer() {
+            guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
+            indexes.append(TestMedia.readIndex(Bitmap(CIImage(cvPixelBuffer: pixels), size: size), in: CGRect(origin: .zero, size: size)))
+        }
+        return indexes
+    }
+
+    /// At 1.5x, every other frame of a 30 fps project lands exactly on a
+    /// frame's start in a 30 fps file (frame 50 is 2.5 s in, frame 75's
+    /// start). Read as an export reads it, it showed the frame before
+    /// there (74), while a still showed 75; at 0.75x likewise. Each frame
+    /// shows the file's frame its time says, every way.
+    func testAClipAtAnotherSpeedShowsTheSameFramesReadAsPaused() async throws {
+        let media = try TestMedia()
+        try await indexMovie(media, seconds: 4)
+        let whole = CGRect(origin: .zero, size: size)
+        for speed in [1.5, 0.75] {
+            let clip = Clip(id: "clip_a", content: .media(mediaID: "med_i"), start: .zero, duration: t(1.7), speed: speed)
+            let project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_i", "index.mov", seconds: 4)])
+            let context = RenderContext(project: project, folder: media.projectFolder)
+            let expected = (0..<51).map { Int((Double($0) * speed).rounded(.down)) }
+            let stills = try await FrameRenderer(context: context).images(at: (0..<51).map { Time.frames(Int64($0), at: .fps30) })
+            XCTAssertEqual(stills.map { TestMedia.readIndex(Bitmap($0.image), in: whole) }, expected, "paused, at \(speed)x")
+            let read = try await readIndexes(context)
+            XCTAssertEqual(read, expected, "read, at \(speed)x")
+        }
+    }
+
+    /// A frame held over a flash shows the file's frame the clip says it
+    /// holds, paused and read alike. It was a millisecond of the file
+    /// stretched on the track, ending at the held time, which is the frame
+    /// before that when the held time is a frame's start (as `holdFrame`
+    /// makes it in a clip on its file's frames), and which frame a reader
+    /// got from it could differ from a still's by several.
+    func testAHeldFrameShowsTheFrameItHoldsInEveryPath() async throws {
+        let media = try TestMedia()
+        try await indexMovie(media)
+        let clip = Clip(id: "clip_a", content: .media(mediaID: "med_i"), start: .zero, duration: t(1))
+        var project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_i", "index.mov", seconds: 3)])
+        var edit = EditContext(seed: 1)
+        let frame = project.settings.frameRate.frameDuration
+        try Editing.apply(.holdFrame(clipID: "clip_a", range: TimeRange(start: frame.scaled(by: 15), duration: frame.scaled(by: 3))), to: &project, context: &edit)
+        XCTAssertEqual(project.videoTracks[0].clips[0].holds.first?.frame, Time.frames(14, at: .fps30), "the file's frame before the flash, on its start")
+        let context = RenderContext(project: project, folder: media.projectFolder)
+        let whole = CGRect(origin: .zero, size: size)
+        let stills = try await FrameRenderer(context: context).images(at: (13...19).map { Time.frames(Int64($0), at: .fps30) })
+        XCTAssertEqual(stills.map { TestMedia.readIndex(Bitmap($0.image), in: whole) }, [13, 14, 14, 14, 14, 18, 19], "paused")
+        let read = try await readIndexes(context)
+        XCTAssertEqual(Array(read[13...19]), [13, 14, 14, 14, 14, 18, 19], "read")
     }
 
     func testFrameGrabsAreExact() async throws {

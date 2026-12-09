@@ -33,6 +33,11 @@ struct SceneClip {
     var frameRate: FrameRate = .fps30
     var privacyTiming: SourcePrivacyTiming = .allFrames
 
+    /// Whether a frame held over a flash (`Clip.holds`) shows at `time`.
+    func isHeld(at time: Time) -> Bool {
+        !clip.holds.isEmpty && clip.renderedHolds(rate: frameRate).contains { $0.timeline.contains(time) }
+    }
+
     /// Media time shown at a timeline time, following speed, freezes and
     /// held frames.
     /// The file's time at a timeline time; before the file starts (a
@@ -385,7 +390,12 @@ struct FrameComposer {
     /// always has a frame to show, so an empty source means a decode failed
     /// (open-GOP leading frames), not a gap.
     func frame(_ track: Int, _ source: SourceTrack?, _ bad: TimeRange?, _ clip: SceneClip, at time: Time, sources: FrameSources) -> CIImage? {
-        var direct = bad?.contains(time) ?? false
+        // A held frame (`Clip.holds`) is decoded here, as a freeze is: the
+        // track plays straight through the hold (`CompositionAssembler.insert`),
+        // so every path shows the frame the clip says it holds
+        // (`Clip.pictureTime`), whatever AVFoundation would make of it.
+        let held = clip.isHeld(at: time)
+        var direct = held || bad?.contains(time) ?? false
         if stills, !direct, let map = source?.leading {
             direct = map.window(containing: Time(cmTime: clip.mediaTime(at: time))) != nil
         }
@@ -398,7 +408,7 @@ struct FrameComposer {
     func recovered(_ source: SourceTrack?, _ clip: SceneClip, at time: Time) -> CIImage? {
         guard let source, let recovery = scene.recovery else { return nil }
         let media = clip.mediaTime(at: time)
-        guard let pixels = clip.clip.freezeFrame
+        guard let pixels = clip.clip.freezeFrame || clip.isHeld(at: time)
             ? recovery.still(source, at: media)
             : recovery.frame(source, at: media) else { return nil }
         return CIImage(cvPixelBuffer: HDRFrames.shared.sdr(pixels))

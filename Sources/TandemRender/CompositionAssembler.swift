@@ -465,6 +465,14 @@ enum CompositionAssembler {
         return problems.found.isEmpty ? "it invalid" : problems.found.prefix(3).joined(separator: "; ")
     }
 
+    /// How much later in its file a picture at another speed is placed
+    /// (`insert`). A reader comes out between 10 and 100 µs short of a
+    /// frame's start on a scaled edit; this is well clear of that and
+    /// inside the millisecond a frame is looked ahead for everywhere else
+    /// (`FrameRecovery.frame`), so every path shows the frame starting
+    /// there, as the clip's own time says (`Clip.pictureTime`).
+    static let speedLead = Time(seconds: 0.0005)
+
     /// When a segment starts on leading frames AVFoundation can't decode
     /// from a seek: the stretch of timeline until their keyframe (the whole
     /// segment for a freeze frame), and the rest of the segment, starting
@@ -521,36 +529,16 @@ enum CompositionAssembler {
             return TimeRange(start: min(max(requested, first), last - still), duration: still)
         }
 
-        // Frames held over a flash (`Clip.holds`): the stretches either side
-        // play as they would, and each held one uses a short slice inside
-        // its actual sample. A whole output frame, or even a millisecond,
-        // can contain several samples of a faster file.
-        if !segment.freeze, !segment.holds.isEmpty {
-            var cursor = start
-            func play(to time: Time) throws {
-                guard time > cursor else { return }
-                var part = segment
-                part.holds = []
-                part.timeline = TimeRange(start: cursor, end: time)
-                part.sourceStart = segment.sourceStart + (cursor - start).scaled(by: segment.speed > 0 ? segment.speed : 1)
-                try insert(part, into: track, from: source, available: available, end: &trackEnd, holdLastFrame: holdLastFrame, frameDuration: frameDuration, timing: timing)
-                cursor = time
-            }
-            for hold in segment.holds.sorted(by: { $0.timeline.start < $1.timeline.start }) {
-                guard let held = hold.timeline.intersection(TimeRange(start: cursor, end: end)), !held.isEmpty else { continue }
-                try play(to: held.start)
-                // Keep the existing pre-flash request, but constrain the
-                // slice to that sample so no neighbouring frame can play.
-                let sample = heldSample(at: hold.frame - still)
-                try track.insertTimeRange(sample.cmTimeRange, of: source, at: held.start.cmTime)
-                track.scaleTimeRange(TimeRange(start: held.start, duration: sample.duration).cmTimeRange, toDuration: held.duration.cmTime)
-                trackEnd = held.end
-                cursor = held.end
-            }
-            try play(to: end)
-            return
-        }
-
+        // Frames held over a flash (`Clip.holds`) aren't on the track: it
+        // plays straight through them, and the compositor draws the held
+        // frame itself (`FrameComposer.frame`), as it does a freeze. Each
+        // used to be a millisecond of one sample stretched over the hold,
+        // and after it readers and the player kept handing over that stale
+        // sample, or one a few frames behind, for frames after the hold
+        // ended: on an 8-bit HLG file an export showed the file's frame 44
+        // where a still showed 47, and the player held a 2x clip's held
+        // frame a frame longer than the export. Played straight through,
+        // nothing on the track jumps, so there's nothing to catch up on.
         if segment.freeze {
             let sample = holdLastFrame ? heldSample(at: segment.sourceStart)
                 : TimeRange(start: min(max(segment.sourceStart, first), last - frame), duration: frame)
@@ -563,6 +551,13 @@ enum CompositionAssembler {
         let speed = segment.speed > 0 ? segment.speed : 1
         let wanted = speed == 1 ? end - start : (end - start).scaled(by: speed)
         var sourceStart = segment.sourceStart
+        // A picture at another speed goes on a hair later in its file
+        // (`speedLead`): an AVAssetReader working out the file time of a
+        // frame of a scaled edit comes out a little under it, so where that
+        // is exactly a frame's start (at 1.5x, every other frame of a 30 fps
+        // file in a 30 fps project) exports and the check showed the frame
+        // before, while stills and the player showed the frame itself.
+        if holdLastFrame, speed != 1 { sourceStart += Self.speedLead }
         var position = start
         if sourceStart < first {
             // Asked for time before the file starts: video holds its first

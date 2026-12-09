@@ -66,10 +66,19 @@ Project ──RenderPlanner──▶ RenderPlan (pure)
   last). A one-sided
   transition sits inside its clip. Short clips with overlapping transitions
   nest: `(A to B) to C`.
-- Speed uses `scaleTimeRange`; a freeze frame is one frame stretched; media
-  that runs out holds its edge frame (video, first or last; the direct
-  decode path clamps to the first frame too) or goes quiet (audio). That's
-  how a clip with `holdEdges` runs past its file, too.
+- Speed uses `scaleTimeRange`, with the picture placed half a millisecond
+  later in its file (`CompositionAssembler.speedLead`): a reader works out a
+  scaled edit's file time a hair short, so where that's exactly a frame's
+  start (every other frame at 1.5x) exports and the check showed the frame
+  before while stills and the player didn't. Media that runs out holds its
+  edge frame (video, first or last; the direct decode path clamps to the
+  first frame too) or goes quiet (audio). That's how a clip with
+  `holdEdges` runs past its file, too.
+- Freeze frames and frames held over a flash (`Clip.holds`) are drawn by the
+  compositor, decoded once through `FrameRecovery` and kept. A freeze isn't
+  on the tracks at all; a held clip's track plays straight through its
+  holds. As a stretched slice of one sample, readers and the player picked
+  different frames from it, and kept showing it for frames after the hold.
 - Instructions split at every visible clip edge and transition edge.
 - Edges of clips on video tracks, and of transitions, within a millisecond of a frame
   boundary are moved onto it (`RenderPlanner.onFrames`): a start to the
