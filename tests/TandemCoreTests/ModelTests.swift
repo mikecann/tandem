@@ -10,31 +10,48 @@ final class TimeTests: XCTestCase {
         }
     }
 
-    /// NTSC frames fall between samples, so they're saved to ten decimals
-    /// and read back exactly; times on samples are saved as they always were.
+    /// NTSC frames fall between samples. Saved to ten decimals, they read
+    /// back exactly where this build's JSON is marked exact, and on the
+    /// nearest sample, as always, everywhere else.
     func testNTSCFramesRoundTripExactly() throws {
+        let exact = JSONDecoder()
+        exact.userInfo[Time.exactKey] = true
         for rate in [FrameRate(30000, 1001), FrameRate(60000, 1001)] {
             for frames in Int64(0)...600 {
-                for time in [Time.frames(frames, at: rate), Time.frames(frames, at: rate) + Time(flicks: Time.flicksPerSample48k), Time.frames(frames * 9_000, at: rate)] {
+                let frame = Time.frames(frames, at: rate)
+                for time in [frame, frame + Time(flicks: Time.flicksPerSample48k), Time.frames(frames * 9_000, at: rate), frame + Time(seconds: 1), frame + Time(flicks: 1)] {
                     let data = try JSONEncoder().encode(time)
-                    XCTAssertEqual(try JSONDecoder().decode(Time.self, from: data), time, "\(frames) frames at \(rate.numerator)/\(rate.denominator)")
-                    XCTAssertEqual(Time(checkedSeconds: time.writtenSeconds), time, "an agent copying it back")
+                    XCTAssertEqual(try exact.decode(Time.self, from: data), time, "\(frames) frames at \(rate.numerator)/\(rate.denominator)")
+                    XCTAssertEqual(try JSONDecoder().decode(Time.self, from: data), Time(seconds: time.seconds), "read on the nearest sample")
                 }
             }
         }
-        XCTAssertEqual(String(decoding: try JSONEncoder().encode(Time(seconds: 12.345678)), as: UTF8.self), "12.345678")
-        XCTAssertEqual(String(decoding: try JSONEncoder().encode(Time.frames(1, at: FrameRate(30000, 1001))), as: UTF8.self), "0.0333666667")
-        // Six decimals, as older files and agents write times: on the
-        // nearest sample, unless it's an NTSC frame, which older files
-        // rounded to the microsecond.
-        XCTAssertEqual(try JSONDecoder().decode(Time.self, from: Data("12.345678".utf8)), Time(seconds: 12.345678))
-        XCTAssertEqual(try JSONDecoder().decode(Time.self, from: Data("83.5".utf8)), Time(seconds: 83.5))
-        for frames in Int64(1)...3_000 {
-            let frame = Time.frames(frames, at: FrameRate(60000, 1001))
-            let old = (frame.seconds * 1_000_000).rounded() / 1_000_000
-            XCTAssertEqual(try JSONDecoder().decode(Time.self, from: Data("\(old)".utf8)), frame, "frame \(frames)")
+        // Reviewers' cases: an exact time on a whole microsecond, one a few
+        // hundred flicks from a sample, a single flick.
+        for flicks: Int64 in [776_230_560, 705_600_423, 705_600_635, 1, 212, 70_630_560] {
+            let time = Time(flicks: flicks)
+            XCTAssertEqual(try exact.decode(Time.self, from: JSONEncoder().encode(time)), time)
         }
-        XCTAssertEqual(try JSONDecoder().decode(Time.self, from: Data("0.000021".utf8)), Time(flicks: Time.flicksPerSample48k))
+        XCTAssertEqual(String(decoding: try JSONEncoder().encode(Time(seconds: 12.345)), as: UTF8.self), "12.345")
+        XCTAssertEqual(String(decoding: try JSONEncoder().encode(Time.frames(1, at: FrameRate(30000, 1001))), as: UTF8.self), "0.0333666667")
+    }
+
+    /// Older files, and files whose schema says so, read on the nearest
+    /// sample, as they always have; newer ones exactly.
+    func testOnlyNewFilesReadExactTimes() throws {
+        var fixture = Fixture()
+        fixture.project.settings.frameRate = FrameRate(30000, 1001)
+        let c = ProjectCoordinator(project: fixture.project)
+        try c.run("Place", .placeMedia(mediaIDs: ["med_camera"], at: Time.frames(1, at: FrameRate(30000, 1001)), duration: t(4)))
+        let data = try ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 1, project: c.project))
+        XCTAssertEqual(try ProjectFile.decoder(for: data).decode(ProjectFile.Envelope.self, from: data).project, c.project)
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var project = try XCTUnwrap(old["project"] as? [String: Any])
+        project["schemaVersion"] = 3
+        old["project"] = project
+        let oldData = try JSONSerialization.data(withJSONObject: old)
+        let read = try ProjectFile.decoder(for: oldData).decode(ProjectFile.Envelope.self, from: oldData).project
+        XCTAssertEqual(read.allTracks.flatMap(\.clips).first?.start, Time(seconds: Time.frames(1, at: FrameRate(30000, 1001)).seconds))
     }
 
     func testFramesAreExact() {

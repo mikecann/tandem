@@ -15,6 +15,20 @@ public enum ProjectFile {
         public var project: Project
     }
 
+    /// A decoder for a project file's JSON. A file from schema 4 on saved
+    /// its times exactly, and reads them back exactly; an older one read
+    /// them on the nearest sample, so it still does.
+    public static func decoder(for data: Data) -> JSONDecoder {
+        struct Peek: Decodable {
+            struct Schema: Decodable { var schemaVersion: Int? }
+            var project: Schema?
+        }
+        let decoder = JSONDecoder()
+        let schema = (try? JSONDecoder().decode(Peek.self, from: data))?.project?.schemaVersion ?? 1
+        decoder.userInfo[Time.exactKey] = schema >= Time.exactSchemaVersion
+        return decoder
+    }
+
     public static func encoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -23,7 +37,7 @@ public enum ProjectFile {
 
     public static func load(from url: URL) throws -> (project: Project, revision: Int) {
         let data = try Data(contentsOf: url)
-        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        let envelope = try decoder(for: data).decode(Envelope.self, from: data)
         let migrated = try migrate(envelope.project, sourceFolder: url.deletingLastPathComponent())
         return (migrated, envelope.revision)
     }
@@ -221,10 +235,16 @@ public final class ProjectJournal: @unchecked Sendable {
     public func entries(after revision: Int) -> [Entry] {
         queue.sync {
             guard let data = try? Data(contentsOf: url) else { return [] }
+            struct Header: Decodable { var schemaVersion: Int? }
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             return data.split(separator: 0x0A).compactMap { line in
-                try? decoder.decode(Entry.self, from: Data(line))
+                // Each entry's times are read the way its own build wrote
+                // them: a journal from before an update holds older entries.
+                let line = Data(line)
+                let schema = (try? JSONDecoder().decode(Header.self, from: line))?.schemaVersion ?? 1
+                decoder.userInfo[Time.exactKey] = schema >= Time.exactSchemaVersion
+                return try? decoder.decode(Entry.self, from: line)
             }.filter { $0.revision > revision }
         }
     }

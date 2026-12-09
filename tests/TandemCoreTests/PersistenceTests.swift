@@ -204,9 +204,10 @@ final class NTSCReopenTests: XCTestCase {
             try c.run("Dissolve", .addTransition(trackID: screen.id, transition: Transition(type: .dissolve, duration: Time.frames(6, at: rate), fromClipID: screen.clips[0].id, toClipID: screen.clips[1].id)))
 
             let data = try ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: c.project))
-            let reopened = try JSONDecoder().decode(ProjectFile.Envelope.self, from: data).project
+            let reopened = try ProjectFile.decoder(for: data).decode(ProjectFile.Envelope.self, from: data).project
             let clips = try XCTUnwrap(reopened.track(named: "Screen")?.clips)
-            let again = try JSONDecoder().decode(ProjectFile.Envelope.self, from: ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: reopened))).project
+            let againData = try ProjectFile.encoder().encode(ProjectFile.Envelope(revision: 3, project: reopened))
+            let again = try ProjectFile.decoder(for: againData).decode(ProjectFile.Envelope.self, from: againData).project
             XCTAssertEqual(again, reopened, "a second save changes nothing")
             let next = ProjectCoordinator(project: reopened)
             XCTAssertEqual(reopened, c.project, "reopens exactly as saved")
