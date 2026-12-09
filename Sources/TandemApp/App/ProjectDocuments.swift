@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import TandemAPI
 import TandemCore
+import TandemRender
 import UniformTypeIdentifiers
 
 /// Opens, creates and versions projects, and keeps the recent list.
@@ -134,7 +135,9 @@ final class ProjectDocuments: NSObject, NSMenuDelegate {
         let controller = ProjectWindowController(model: model, keymap: keymap, frame: frame)
         controller.onClose = { [weak self] closed in
             self?.windows.removeAll { $0 === closed }
-            guard let self, self.windows.isEmpty, !self.isTerminating else { return }
+            guard let self, self.windows.isEmpty else { return }
+            FrameRenderer.releaseCachedFrames()
+            guard !self.isTerminating else { return }
             self.showWelcome()
         }
         windows.append(controller)

@@ -135,15 +135,23 @@ public enum MatteSpans {
     }
 
     /// The file's media time a clip's picture plays, transition handles
-    /// (at most `handles` of timeline either side) and `margin` included.
-    /// The planner plays a webcam's picture `pictureDelay` later in the
-    /// file, so the stretch moves with it.
+    /// (at most `handles` of timeline either side), the frames held over
+    /// it and `margin` included, as the renderer asks for it
+    /// (`RenderedHold.pictureRange`). The planner plays a webcam's picture
+    /// `pictureDelay` later in the file, so the stretch moves with it.
     public static func span(for clip: Clip, pictureDelay: Time, handles: Time) -> UpscaleSpan {
         let rate = abs(clip.speed)
         let start = clip.sourceStart + pictureDelay
         let end = start + (clip.freezeFrame ? .zero : clip.duration.scaled(by: rate))
-        let reach = (clip.freezeFrame ? .zero : handles.scaled(by: rate)) + margin
-        return UpscaleSpan(covering: TimeRange(start: max(.zero, min(start, end) - reach), end: max(start, end) + reach))
+        let handle = clip.freezeFrame ? .zero : handles.scaled(by: rate)
+        // Only holds over what the clip plays, handles included: one left
+        // far off by a trim or slip isn't drawn, and shouldn't have its
+        // stretch matted.
+        let plays = TimeRange(start: clip.sourceStart - handle, end: clip.sourceStart + (end - start) + handle)
+        let held = clip.freezeFrame ? [] : clip.holds.filter { $0.source.overlaps(plays) }.map { $0.frame + pictureDelay }
+        let picture = RenderedHold.pictureRange(playing: TimeRange(start: min(start, end), end: max(start, end)), holding: held)
+        let reach = handle + margin
+        return UpscaleSpan(covering: TimeRange(start: max(.zero, picture.start - reach), end: picture.end + reach))
     }
 
     /// Joined where they overlap or nearly meet, cut to the file's

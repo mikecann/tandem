@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import XCTest
 import TandemCore
 @testable import TandemMedia
@@ -15,6 +16,126 @@ final class PipelineTests: XCTestCase {
 
     func indexMovie(_ media: TestMedia, seconds: Double = 3) async throws {
         try await media.movie("index.mov", seconds: seconds, draw: { TestMedia.drawIndex($0, $1) })
+    }
+
+    /// The file frame index of every frame an AVAssetReader reads through
+    /// the composition, as an export and `tandem check` read it.
+    func readIndexes(_ context: RenderContext) async throws -> [Int] {
+        let built = try await CompositionAssembler.build(context)
+        let reader = try AVAssetReader(asset: built.composition)
+        let output = AVAssetReaderVideoCompositionOutput(videoTracks: try await built.composition.loadTracks(withMediaType: .video),
+                                                         videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        output.videoComposition = FrameScanner.scanComposition(built)
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        var indexes: [Int] = []
+        while let sample = output.copyNextSampleBuffer() {
+            // A frame missing fails, rather than moving every later index
+            // to the wrong position.
+            let pixels = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample), "a frame with no picture at \(CMSampleBufferGetPresentationTimeStamp(sample).seconds) s")
+            indexes.append(TestMedia.readIndex(Bitmap(CIImage(cvPixelBuffer: pixels), size: size), in: CGRect(origin: .zero, size: size)))
+        }
+        return indexes
+    }
+
+    /// Paused, each frame of a clip at another speed shows the file frame
+    /// its time says (`Clip.pictureTime`): on a file frame's start (every
+    /// other frame at 1.5x), just before or just after one (a 29.97 fps
+    /// file in a 30 fps project lands within 33 µs either side of them),
+    /// from an off-frame start in a 120 fps file, and running out at its
+    /// end. Read as an export reads it, a frame on a file frame's start
+    /// shows the frame before (`PlaybackCheckTests.knownFailures`), so the
+    /// reader isn't held to this.
+    func testAClipAtAnotherSpeedShowsTheFramesItsTimeSaysPaused() async throws {
+        struct Case {
+            var file: String
+            var speed: Double
+            var start = 0.0
+            var duration: Double
+            var rate = FrameRate.fps30
+        }
+        let media = try TestMedia()
+        try await indexMovie(media, seconds: 4)
+        try await media.movie("ntsc.mov", seconds: 4, ntsc: true, draw: { TestMedia.drawIndex($0 % 256, $1) })
+        try await media.movie("fast.mov", seconds: 2, fps: 120, draw: { TestMedia.drawIndex($0 % 256, $1) })
+        try await media.movie("fastntsc.mov", seconds: 2, fps: 120, ntsc: true, draw: { TestMedia.drawIndex($0 % 256, $1) })
+        let frames: [String: (frame: Time, count: Int)] = [
+            "index.mov": (Time.frames(1, at: .fps30), 120),
+            "ntsc.mov": (FrameRate(30000, 1001).frameDuration, 120),
+            "fast.mov": (Time.frames(1, at: FrameRate(120)), 240),
+            "fastntsc.mov": (FrameRate(120_000, 1001).frameDuration, 240)
+        ]
+        let cases = [
+            Case(file: "index.mov", speed: 1.5, duration: 1.7),
+            Case(file: "index.mov", speed: 0.75, duration: 1.7),
+            Case(file: "index.mov", speed: 0.75, start: 3.02, duration: 1.3),
+            Case(file: "ntsc.mov", speed: 1.5, duration: 2.5),
+            Case(file: "ntsc.mov", speed: 0.75, duration: 2),
+            Case(file: "ntsc.mov", speed: 0.5, duration: 2),
+            Case(file: "fast.mov", speed: 2, start: 0.0080833, duration: 0.9, rate: .fps60),
+            Case(file: "fastntsc.mov", speed: 1.5, start: 0.0080833, duration: 1.2, rate: .fps60)
+        ]
+        for c in cases {
+            let clip = Clip(id: "clip_a", content: .media(mediaID: "med_i"), start: .zero, duration: t(c.duration), sourceStart: t(c.start), speed: c.speed)
+            var project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_i", c.file, seconds: c.file.hasPrefix("fast") ? 2 : 4)])
+            project.settings.frameRate = c.rate
+            let saved = project.videoTracks[0].clips[0]
+            let context = RenderContext(project: project, folder: media.projectFolder)
+            let file = frames[c.file]!
+            let times = (0..<Int(project.duration.frameIndex(at: c.rate))).map { Time.frames(Int64($0), at: c.rate) }
+            let expected = times.map { time in
+                let index = Int(saved.pictureTime(atTimelineTime: time, rate: c.rate).flicks / file.frame.flicks)
+                return min(index, file.count - 1) % 256
+            }
+            let label = "\(c.file) at \(c.speed)x from \(c.start) s"
+            let stills = try await FrameRenderer(context: context).images(at: times)
+            XCTAssertEqual(stills.map { TestMedia.readIndex(Bitmap($0.image), in: CGRect(origin: .zero, size: size)) }, expected, "paused, \(label)")
+        }
+    }
+
+    /// A frame held over a flash shows the same file frame paused and read
+    /// alike. It was a millisecond of the file stretched on the track,
+    /// ending at the held time, and which frame a reader got from it could
+    /// differ from a still's by several. What it shows is what holds always
+    /// have (`RenderedHold.shownTime`): the frame showing just before the
+    /// held time, the frame before it when that's a frame's start, as
+    /// `holdFrame` makes it in a clip on its file's frames.
+    func testAHeldFrameShowsTheFrameItHoldsInEveryPath() async throws {
+        let media = try TestMedia()
+        try await indexMovie(media)
+        let clip = Clip(id: "clip_a", content: .media(mediaID: "med_i"), start: .zero, duration: t(1))
+        var project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_i", "index.mov", seconds: 3)])
+        var edit = EditContext(seed: 1)
+        let frame = project.settings.frameRate.frameDuration
+        try Editing.apply(.holdFrame(clipID: "clip_a", range: TimeRange(start: frame.scaled(by: 15), duration: frame.scaled(by: 3))), to: &project, context: &edit)
+        XCTAssertEqual(project.videoTracks[0].clips[0].holds.first?.frame, Time.frames(14, at: .fps30), "the file's frame before the flash, on its start")
+        let context = RenderContext(project: project, folder: media.projectFolder)
+        let whole = CGRect(origin: .zero, size: size)
+        let stills = try await FrameRenderer(context: context).images(at: (13...19).map { Time.frames(Int64($0), at: .fps30) })
+        XCTAssertEqual(stills.map { TestMedia.readIndex(Bitmap($0.image), in: whole) }, [13, 14, 13, 13, 13, 18, 19], "paused")
+        let read = try await readIndexes(context)
+        XCTAssertEqual(Array(read[13...19]), [13, 14, 13, 13, 13, 18, 19], "read")
+    }
+
+    /// A dissolve longer than twice the clip before it (trimmed after the
+    /// dissolve went on) starts before the timeline does. At 0 it's a
+    /// third of the way through, so the incoming clip is a third of the
+    /// picture. It went missing there, and the dissolve came from black.
+    func testADissolveReachingBackBeforeTheStartDrawsTheIncomingClip() async throws {
+        let media = try TestMedia()
+        try await media.movie("red.mov", seconds: 2, draw: { TestMedia.fill($1, 1, 0, 0) })
+        try await media.movie("green.mov", seconds: 2, draw: { TestMedia.fill($1, 0, 1, 0) })
+        let a = Clip(id: "clip_a", content: .media(mediaID: "med_r"), start: .zero, duration: t(0.14), sourceStart: t(1))
+        let b = Clip(id: "clip_b", content: .media(mediaID: "med_g"), start: t(0.14), duration: t(0.2), sourceStart: t(1))
+        let dissolve = Transition(type: .dissolve, duration: t(0.84), fromClipID: "clip_a", toClipID: "clip_b")
+        let project = smallProject(
+            video: [Track(kind: .video, name: "V1", clips: [a, b], transitions: [dissolve])],
+            media: [media.item("med_r", "red.mov", seconds: 2), media.item("med_g", "green.mov", seconds: 2)]
+        )
+        let context = RenderContext(project: project, folder: media.projectFolder)
+        let built = try await CompositionAssembler.build(context)
+        XCTAssertFalse(built.warnings.contains { $0.contains("Couldn't place") }, "\(built.warnings)")
+        assertColor(try await grab(context, 0)[160, 90], [170, 85, 0], tolerance: 12)
     }
 
     func testFrameGrabsAreExact() async throws {
@@ -222,6 +343,40 @@ final class PipelineTests: XCTestCase {
         let frame = try await grab(RenderContext(project: project, folder: media.projectFolder, assets: assets), 1)
         assertColor(frame[60, 90], [0, 0, 255], tolerance: 8)
         assertColor(frame[260, 90], [255, 0, 0], tolerance: 8)
+    }
+
+    /// A matte stretch made before the matte job took holds in starts after
+    /// the frame a hold shows (2 s, the hold showing 1.999 s), with a blank
+    /// lead-in before it. The clip is still cut out from it, and over the
+    /// hold the matte follows the frames playing under it: asked for the
+    /// held frame, it gave the blank lead-in and the subject vanished.
+    func testAHoldMissingFromAnOldMatteStretchKeepsItsSubject() async throws {
+        let media = try TestMedia()
+        try await media.movie("red.mov", seconds: 4, draw: { TestMedia.fill($1, 1, 0, 0) })
+        try await media.movie("blue.mov", seconds: 4, draw: { TestMedia.fill($1, 0, 0, 1) })
+        // The stretch from 2 s: blank before it, the left half after.
+        let stretch = try await media.movie("stretch.mov", seconds: 4, size: CGSize(width: 160, height: 90), draw: { frame, c in
+            TestMedia.fill(c, 0, 0, 0, size: CGSize(width: 160, height: 90))
+            guard frame >= 60 else { return }
+            c.setFillColor(CGColor(gray: 1, alpha: 1))
+            c.fill(CGRect(x: 0, y: 0, width: 80, height: 90))
+        })
+        let screen = Clip(id: "clip_s", content: .media(mediaID: "med_r"), start: .zero, duration: t(1.5))
+        var camera = Clip(id: "clip_c", content: .media(mediaID: "med_b"), start: .zero, duration: t(1.5), sourceStart: t(2.5),
+                          video: VideoProperties(cutout: Cutout(edgeFeather: 0)))
+        camera.holds = [HeldFrame(source: TimeRange(start: t(2.5), end: t(3)), frame: t(2))]
+        let project = smallProject(
+            video: [Track(kind: .video, name: "Screen", clips: [screen]), Track(kind: .video, name: "Camera", clips: [camera])],
+            media: [media.item("med_r", "red.mov", seconds: 4), media.item("med_b", "blue.mov", seconds: 4)]
+        )
+        let assets = FakeAssets()
+        assets.matteSpans["med_b"] = [(UpscaleSpan(start: 2, end: 4), stretch)]
+        let context = RenderContext(project: project, folder: media.projectFolder, assets: assets)
+        for seconds in [0.2, 1.0] {
+            let frame = try await grab(context, seconds)
+            assertColor(frame[60, 90], [0, 0, 255], tolerance: 8)
+            assertColor(frame[260, 90], [255, 0, 0], tolerance: 8)
+        }
     }
 
     func testCutoutUsesTheMatteMadeInItsMode() async throws {

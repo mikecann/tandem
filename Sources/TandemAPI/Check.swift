@@ -442,16 +442,28 @@ extension TandemService {
             }
             if scans {
                 do {
+                    // The pictures run on past the last clip while a
+                    // transition's tail plays (an export has those frames,
+                    // and the privacy check reads them), so a stretch
+                    // reaching the end is scanned to where the render's
+                    // frames end, worked out from the files the render
+                    // plays (a converted copy draws a tail a plan without
+                    // it leaves out).
+                    let framesEnd = await FrameRenderer.framesEnd(of: context)
+                    let pictureRanges = toCheck.map { range in
+                        range.end >= project.duration && framesEnd > range.end ? TimeRange(start: range.start, end: framesEnd) : range
+                    }
                     // Side by side: the screen recording on its own reads far
                     // less than the composite (no camera, no mattes), so it's
                     // done first and adds little to the wait.
                     // Each from the cache where nothing in a piece has
                     // changed since the last check (`CheckCache`).
-                    async let composite = cache.scan(project: project, analysis: analysis, ranges: toCheck, width: width, scanlines: false) { ranges in
+                    async let composite = cache.scan(project: project, analysis: analysis, ranges: pictureRanges, framesEnd: framesEnd, width: width, scanlines: false) { ranges in
                         try await renderer.scan(context: context, ranges: ranges, width: width, scanlines: false)
                     }
                     if let screenScan {
-                        screenFrames = try await cache.scan(project: screenScan.project, analysis: analysis, ranges: screenStretches, width: width, scanlines: true) { ranges in
+                        let screenEnd = await FrameRenderer.framesEnd(of: screenScan)
+                        screenFrames = try await cache.scan(project: screenScan.project, analysis: analysis, ranges: screenStretches, framesEnd: screenEnd, width: width, scanlines: true) { ranges in
                             try await renderer.scan(context: screenScan, ranges: ranges, width: width, scanlines: true)
                         }
                     }

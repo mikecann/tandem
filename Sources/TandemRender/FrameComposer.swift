@@ -32,6 +32,55 @@ struct SceneClip {
     var redactions: [SourceRedaction] = []
     var frameRate: FrameRate = .fps30
     var privacyTiming: SourcePrivacyTiming = .allFrames
+    /// `clip.renderedHolds`, worked out once (`RenderEngine.sceneClips`):
+    /// it sorts and moves holds onto frames, and is asked for several
+    /// times a frame.
+    var cachedHolds: [RenderedHold]?
+    /// False when the clip's matte is a stretch that misses its held frames
+    /// (made before the matte job took holds in, `RenderPlanner.plan`): the
+    /// matte then follows the frames playing under the holds. Asked for at
+    /// the held frame, it gave the stretch's blank lead-in, and the subject
+    /// vanished for the whole hold.
+    var matteFollowsHolds = true
+
+    /// This clip as its matte is drawn (`matteFollowsHolds`).
+    var forMatte: SceneClip {
+        guard !matteFollowsHolds else { return self }
+        var unheld = self
+        unheld.cachedHolds = []
+        return unheld
+    }
+
+    /// The clip's held stretches on the timeline (`Clip.renderedHolds`).
+    func renderedHolds() -> [RenderedHold] {
+        guard !clip.holds.isEmpty else { return [] }
+        return cachedHolds ?? clip.renderedHolds(rate: frameRate)
+    }
+
+    /// `Clip.pictureTime`, from the holds worked out once.
+    func pictureTime(at time: Time) -> Time {
+        renderedHolds().first { $0.timeline.contains(time) }?.frame ?? clip.sourceTime(atTimelineTime: time)
+    }
+
+    /// Whether a frame held over a flash (`Clip.holds`) shows at `time`.
+    func isHeld(at time: Time) -> Bool {
+        heldMediaTime(at: time) != nil
+    }
+
+    /// The file time whose frame a hold showing at `time` shows
+    /// (`RenderedHold.shownTime`), or nil where no hold does.
+    func heldMediaTime(at time: Time) -> CMTime? {
+        guard let hold = renderedHolds().first(where: { $0.timeline.contains(time) }) else { return nil }
+        return max(RenderedHold.shownTime(hold.frame, projectFrame: frameRate.frameDuration) + (media?.pictureDelay ?? .zero), .zero).cmTime
+    }
+
+    /// The file time the clip's track plays at `time`: its media time but
+    /// for holds, which the track plays straight through (the compositor
+    /// draws them, `FrameComposer.frame`).
+    func trackMediaTime(at time: Time) -> CMTime {
+        guard isHeld(at: time) else { return mediaTime(at: time) }
+        return max(clip.sourceTime(atTimelineTime: time) + (media?.pictureDelay ?? .zero), .zero).cmTime
+    }
 
     /// Media time shown at a timeline time, following speed, freezes and
     /// held frames.
@@ -40,7 +89,7 @@ struct SceneClip {
     /// frame, held. A file whose picture lags its sound shows its picture
     /// that much later (`MediaItem.pictureDelay`), as the plan does.
     func mediaTime(at time: Time) -> CMTime {
-        let t = clip.pictureTime(atTimelineTime: time, rate: frameRate)
+        let t = pictureTime(at: time)
         return max(t + (media?.pictureDelay ?? .zero), .zero).cmTime
     }
 }
@@ -278,12 +327,12 @@ struct FrameComposer {
         // handles. Protect every occurrence of the selected source frames.
         var appliedPrivacy = false
         for protection in sceneClip.redactions where !protection.sources.isEmpty {
-            let pictureTime = clip.pictureTime(atTimelineTime: time, rate: sceneClip.frameRate)
+            let pictureTime = sceneClip.pictureTime(at: time)
             let shown = RedactionSafety.displayedSource(pictureTime, media: sceneClip.media, frame: scene.frameDuration)
             let nominal = RedactionSafety.displayedSource(clip.sourceTime(atTimelineTime: time), media: sceneClip.media, frame: scene.frameDuration)
             let boundary = RedactionSafety.displayedSource(time < clip.start ? clip.sourceStart : clip.sourceEnd - scene.frameDuration.scaled(by: clip.speed), media: sceneClip.media, frame: scene.frameDuration)
             let handle = !clip.range.contains(time) && protection.sources.contains { $0.contains(boundary) }
-            let held = clip.renderedHolds(rate: sceneClip.frameRate).contains { $0.timeline.contains(time) }
+            let held = sceneClip.renderedHolds().contains { $0.timeline.contains(time) }
             let decodedHold = RedactionSafety.heldSource(pictureTime, media: sceneClip.media, frame: scene.frameDuration)
             let ownCopy = clip.video?.redaction == protection.region && RedactionSafety.effect(on: clip).map { $0.type == protection.effect.type && $0.params == protection.effect.params } == true
             let decoded = RedactionSafety.frozenSources(pictureTime, media: sceneClip.media, frame: scene.frameDuration).contains { candidate in protection.sources.contains { $0.contains(candidate) } }
@@ -328,7 +377,7 @@ struct FrameComposer {
 
         var cutOut = false
         if let cutout = video.cutout, cutout.enabled, let track = ref.matteTrack,
-           let matte = frame(track, sceneClip.matte, sceneClip.matteRecovery, sceneClip, at: time, sources: sources) {
+           let matte = frame(track, sceneClip.matte, sceneClip.matteRecovery, sceneClip.forMatte, at: time, sources: sources) {
             image = Self.cutout(image, matte: Self.oriented(matte, sceneClip.matteTransform), settings: cutout, displaySize: size, unit: unit, layerScale: total)
             cutOut = true
         }
@@ -385,7 +434,12 @@ struct FrameComposer {
     /// always has a frame to show, so an empty source means a decode failed
     /// (open-GOP leading frames), not a gap.
     func frame(_ track: Int, _ source: SourceTrack?, _ bad: TimeRange?, _ clip: SceneClip, at time: Time, sources: FrameSources) -> CIImage? {
-        var direct = bad?.contains(time) ?? false
+        // A held frame (`Clip.holds`) is decoded here, as a freeze is: the
+        // track plays straight through the hold (`CompositionAssembler.insert`),
+        // so every path shows the frame the hold does
+        // (`RenderedHold.shownTime`), whatever AVFoundation would make of it.
+        let held = clip.isHeld(at: time)
+        var direct = held || bad?.contains(time) ?? false
         if stills, !direct, let map = source?.leading {
             direct = map.window(containing: Time(cmTime: clip.mediaTime(at: time))) != nil
         }
@@ -397,10 +451,15 @@ struct FrameComposer {
     /// is kept, as it shows on every frame of the clip.
     func recovered(_ source: SourceTrack?, _ clip: SceneClip, at time: Time) -> CIImage? {
         guard let source, let recovery = scene.recovery else { return nil }
-        let media = clip.mediaTime(at: time)
-        guard let pixels = clip.clip.freezeFrame
-            ? recovery.still(source, at: media)
-            : recovery.frame(source, at: media) else { return nil }
+        let pixels: CVPixelBuffer?
+        if let held = clip.heldMediaTime(at: time) {
+            pixels = recovery.still(source, containing: held)
+        } else if clip.clip.freezeFrame {
+            pixels = recovery.still(source, at: clip.mediaTime(at: time))
+        } else {
+            pixels = recovery.frame(source, at: clip.mediaTime(at: time))
+        }
+        guard let pixels else { return nil }
         return CIImage(cvPixelBuffer: HDRFrames.shared.sdr(pixels))
     }
 

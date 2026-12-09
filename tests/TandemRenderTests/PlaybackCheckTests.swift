@@ -475,49 +475,46 @@ final class PlaybackCheckTests: XCTestCase {
     static let sourceTolerance = 8.0
 
     /// Seeds that fail for bugs this check found and that aren't fixed
-    /// yet (9 Dec 2026), skipped unless replayed with TANDEM_PLAYBACK_SEED.
-    /// Take a seed out once its bug is fixed. Other seeds fail the same
-    /// ways in deep runs until then. Four kinds so far:
-    ///
-    /// - Held frames (`holdFrame`) and speed changes: the export and the
-    ///   check's readers (AVAssetReader) pick a different frame of the file
-    ///   from the stills and the player (AVAssetImageGenerator, AVPlayer),
-    ///   or the player playing holds a held frame longer than the export.
-    ///   Held frames are still a stretched slice of one sample on the
-    ///   composition's track, which freezes stopped being in #133.
-    /// - A timeline ending under a millisecond past a frame: the export
-    ///   leaves out that sliver of a last frame, while the player and both
-    ///   check readers have it. `RenderPlanner.onFrames` only moves an end
-    ///   later onto a frame.
-    /// - A transition longer than the clips either side, reaching back
-    ///   before 0: the incoming clip isn't drawn at frame 0 in any path.
+    /// yet, skipped unless replayed with TANDEM_PLAYBACK_SEED. Take a seed
+    /// out once its bug is fixed, with what it was in the commit. The first
+    /// runs' other seeds (3, 5, 9, 12, 33, 44, 53, 56, 60) were held frames
+    /// showing another frame of the file in exports and the check, a
+    /// timeline ending under a millisecond past a frame, and a transition
+    /// reaching back before 0, all fixed.
     static let knownFailures: [UInt64: String] = [
-        // The smallest: one clip of a 30 fps file at 1.5x from its start,
-        // 0 to 1.7 s, in a 30 fps project. No held frame needed.
-        1: "at 1.5x, the export and the check's readers show the file's frame 74 at 1.6667 s (2.5 s into the file, frame 75's start), the stills and the player frame 75",
-        3: "playing, the player shows a 0.5x clip's held frame (over its first 0.046 s) a frame longer than the export does, at 1.24 s",
-        // Shrunk: one clip of an 8-bit HLG file, 0 to 0.5339 s at 29.97
-        // fps, from 1.3333 s, holding 1.3333 over 1.3333 to 1.3867 s.
-        33: "a held frame: at 0.2336 s the export and the check scan show the file's frame 44, the still and the player 47",
-        // Shrunk: one clip of a 30 fps file at 2x from 0, 0 to 0.4833 s
-        // at 60 fps, holding 0 over its first 0.0967 s of the file.
-        53: "playing, the player shows a 2x clip's held frame at 0.05 s, where the export has moved on to the file's frame 3",
-        // Each part on its own passes: the PiP, the freezes and the hold.
-        12: "a held frame ending at 0.56 s in a 60 fps file's clip after a run of freezes, under a picture in picture: the export and the check scan show the file's frame 55, the still and the player 63",
-        // One clip from 0 to 1.0407 s at 25 fps is enough.
-        5: "a timeline ending 0.7 ms past a frame (1.0407 s at 25 fps): the export writes 26 frames, the check and the privacy check read 27",
-        // Shrunk: a 0.5x freeze from 0.0334 to 0.0674 s at 29.97 fps.
-        44: "a timeline ending 0.7 ms past a frame (0.0674 s at 29.97 fps): the export writes 2 frames, the check and the privacy check read 3",
-        56: "a timeline ending 0.7 ms past a frame (5.0007 s at 25 fps): the export writes 125 frames, the readers 126",
-        60: "a timeline ending 0.7 ms past a frame (4.134 s at 30 fps): the export writes 124 frames, the readers 125",
-        // A 0.84 s slide or dissolve between clips of 0.14 and 0.2 s.
-        9: "a transition longer than the clips either side, reaching back before 0: the incoming clip isn't drawn at frame 0 in any path (a dissolve fades to black instead), and the privacy reader gets no picture from it"
+        // Shrunk: one clip of a 30 fps file at 1.5x from 0, 0 to 0.1333 s
+        // in a 30 fps project (the hold over its first 0.02 s of the file
+        // plays no part). Reading a scaled edit, an AVAssetReader (exports
+        // and the check's scan) works out a file time 10 to 100 µs short of
+        // the real one, so where a frame's exact file time is a file frame's
+        // start (frame 2 here, 0.1 s into the file, frame 3's start) it
+        // shows the frame before, while stills and the player, which are
+        // exact, show the frame itself, as `Clip.pictureTime` says. Placing
+        // the picture a little later in its file was tried and dropped: the
+        // lead's own rounding could disagree with `pictureTime`, no lead fits
+        // every frame of a 29.97 fps file in a 30 fps project, files without
+        // a frame table escaped it, and decoding the leftover frames directly
+        // opened a reader per layer per frame. A real fix needs every path to
+        // work out a scaled frame's file time the same exact way: Tandem
+        // mapping each output frame to its file frame itself (one edit per
+        // frame stalls AVFoundation, #132 and #133), or AVFoundation fixing
+        // the reader. Seldom seen: it takes a frame landing exactly on a file
+        // frame's start, and the frame it shows instead is the one before.
+        1: "at 1.5x, the export and the check's readers show the file's frame 2 at 0.0667 s (0.1 s into the file, frame 3's start), the stills and the player frame 3",
+        // Found by a 60-seed run after the speed lead was dropped, though
+        // nothing here plays at another speed: it fails about one run in
+        // three, so it's the playing player's timing, not the timeline. A
+        // 24 fps clip from 0.3333 s (with a hold over its first 0.108 s), at
+        // 24 fps, under a fade from black and a picture in picture. At
+        // 0.5833 s the clip is 0.9167 s into its file, exactly frame 22's
+        // start, and the player, playing, sometimes still shows frame 21.
+        20: "now and then, the player playing shows the main clip's file frame 21 at 0.5833 s (0.9167 s into a 24 fps file, frame 22's start), where the export and stills show 22"
     ]
 
     func testEveryPathDrawsRandomTimelinesAlike() async throws {
         let env = ProcessInfo.processInfo.environment
         let deep = env["TANDEM_PLAYBACK_SEEDS"] != nil
-        // From 13, past the known failures above. Fewer on CI: a seed takes
+        // From 13, past the first runs' failures (above). Fewer on CI: a seed takes
         // 5 to 40 s on a Mac and a few times that on a shared runner.
         let seeds = playbackSeeds(base: 13, count: env["CI"] == "true" ? 2 : 6)
         let media = try TestMedia()
@@ -761,10 +758,21 @@ final class PlaybackCheckTests: XCTestCase {
         // an SDR file fills the frame on its own (no transition, and away
         // from any picture in picture), the still has to show the colours
         // the file was drawn with, as its own decode does (`MixedHDRColourTests`).
+        // The main track's clip at a frame as the plan draws it, not by the
+        // clips' own times: at a cut under a millisecond past a frame, the
+        // next clip has that frame (`RenderPlanner.onFrames`).
+        let plan = RenderPlanner.plan(project, format: nil, assets: nil)
+        func mainClip(at time: Time) -> Clip? {
+            guard let instruction = plan.instructions.first(where: { $0.range.contains(time) }) else { return nil }
+            for case .layer(let ref) in instruction.stack where ref.trackIndex == 0 {
+                return timeline.main.first { $0.id == ref.clipID }
+            }
+            return nil
+        }
         for frame in frames {
             let time = Time.frames(Int64(frame), at: rate)
             guard let look = still[frame], let rgb = look.rgb,
-                  let clip = timeline.main.first(where: { $0.range.contains(time) }),
+                  let clip = mainClip(at: time),
                   let file = timeline.library.files.first(where: { $0.id == clip.mediaID }), !file.hlg,
                   !timeline.inTransition(time) else { continue }
             let covered = subjects(frame).dropFirst().map(\.rect)

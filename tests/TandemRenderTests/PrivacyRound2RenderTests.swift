@@ -122,7 +122,9 @@ final class PrivacyRound2RenderTests: XCTestCase {
         let reader = FrameTextReader(context: RenderContext(project: p, folder: media.projectFolder), width: 1280)
         let built = try await CompositionAssembler.build(reader.context)
         let recovery = ExportPipeline.readStart(t(1), composition: built.composition, instructions: built.videoComposition.instructions)
-        XCTAssertEqual(recovery.seconds, 0.99, accuracy: 0.0001, "the held file edge supplies a genuinely off-grid reader start")
+        // The held file edge is off the grid (0.99 s); reading starts on
+        // the project frame before it (`readStart` keeps it on frames).
+        XCTAssertEqual(recovery.seconds, 29.0 / 30, accuracy: 0.0001, "on the frame before the held file edge at 0.99 s")
         let beforeCut = try await reader.read([Time.frames(29, at: .fps30)], sequential: true)
         XCTAssertTrue(beforeCut.flatMap(\.lines).contains { $0.text.contains(email) }, "the outgoing overlay really contains private text")
         let frames = try await reader.read([t(1)], sequential: true)

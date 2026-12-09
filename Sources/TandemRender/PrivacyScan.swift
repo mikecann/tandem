@@ -333,7 +333,8 @@ public enum PrivacyCheck {
     /// in its own frame, through each clip's layout for it; the frames
     /// `read` returns must be rendered in that format too.
     ///
-    /// `renderedEnd` is where the export ends (`FrameTextReader.renderedEnd`).
+    /// `renderedEnd` is where the export ends (`FrameTextReader.renderedEnd`);
+    /// pass it where there is one.
     /// A stretch that reaches the project's end is read on to there: a
     /// transition plays its outgoing clip for its whole length, past a last
     /// clip shorter than half of it, so the export runs on after the
@@ -344,12 +345,24 @@ public enum PrivacyCheck {
         project: Project, ranges: [TimeRange], folder: ProjectFolder?, format: String? = nil, renderedEnd: Time? = nil, read: Reader
     ) async throws -> (problems: [CheckProblem], notes: [CheckProblem]) {
         let probe = folder.map(AlphaProbe.init)
-        let look = Look(probe: probe, format: format, plan: RenderPlanner.plan(project, format: format, assets: nil))
+        // Planned as though every file macOS can't decode were converted,
+        // as the render has them once they are: a plan leaving one out
+        // drops the tail of a transition out of it, which the export
+        // draws, and the frames there couldn't be traced to their clip.
+        let plan = RenderPlanner.plan(project, format: format, assets: AssumedConverted())
+        let look = Look(probe: probe, format: format, plan: plan)
         let rate = project.settings.frameRate
         let step = rate.frameDuration
+        // Where the export's frames end: on past the project's end while a
+        // picture runs on, and short of a last frame the file rounds away
+        // (`RenderPlanner.framesEnd`).
+        // Without the export's end, the plan's: reading on past an end (a
+        // file that didn't convert after all) is safer than stopping short.
+        let rendered = RenderPlanner.framesEnd(of: renderedEnd ?? plan.duration)
         let ranges = TimeRange.union(ranges.map { range in
             let from = max(.zero, Time.frames(range.start.frameIndex(at: rate), at: rate))
-            let end = range.end >= project.duration ? max(range.end, renderedEnd ?? .zero) : range.end
+            let end: Time
+            if range.end > project.duration { end = max(range.end, rendered) } else if range.end == project.duration { end = rendered } else { end = min(range.end, rendered) }
             let to = Time.frames((end + step - Time(flicks: 1)).frameIndex(at: rate), at: rate)
             return TimeRange(start: from, end: max(from, to))
         })
@@ -923,4 +936,14 @@ final class AlphaProbe: @unchecked Sendable {
         if alpha.allSatisfy({ rgba[$0] == 0 }) { return .transparent }
         return .mixed
     }
+}
+
+/// Stands in for analysis that has converted every file macOS can't decode
+/// and made nothing else, to plan where a render's pictures can reach.
+struct AssumedConverted: RenderAssets {
+    func proxyURL(for item: MediaItem) -> URL? { nil }
+    func matteURL(for item: MediaItem) -> URL? { nil }
+    func isolatedVoiceURL(for item: MediaItem) -> URL? { nil }
+    func loudness(for item: MediaItem) -> Loudness? { nil }
+    func convertedURL(for item: MediaItem) -> URL? { URL(fileURLWithPath: "/dev/null") }
 }

@@ -76,7 +76,9 @@ final class FrameScannerTests: XCTestCase {
                     try await FrameScanner.scan(context, ranges: [range], width: 64)
                 }
                 XCTAssertFalse(frames.isEmpty, "from \(start)")
-                XCTAssertTrue(frames.allSatisfy { $0.time >= range.start }, "the frames read to get there are dropped")
+                // From the frame showing at the start.
+                let showing = Time.frames(range.start.frameIndex(at: .fps30), at: .fps30)
+                XCTAssertTrue(frames.allSatisfy { $0.time >= showing }, "the frames read to get there are dropped")
             }
         }
     }
@@ -101,6 +103,50 @@ final class FrameScannerTests: XCTestCase {
         XCTAssertEqual(start(1.5), 1.5, accuracy: 0.001, "already on its start")
         XCTAssertEqual(start(4), 4, accuracy: 0.001, "a slow clip isn't a held frame")
         XCTAssertEqual(start(6), 6, accuracy: 0.001, "a freeze isn't on the tracks, the compositor draws it")
+    }
+
+    /// At 29.97 fps a clip ending at 5 s ends between two frames. Backed up
+    /// to the start of the next clip's held first frame (5 s) and only then
+    /// moved onto a frame (4.9716 s), reading started inside the held last
+    /// frame of the clip before. Each start it backs up to is on a frame
+    /// and checked again.
+    func testABackedUpStartOnAFrameIsCheckedAgain() async throws {
+        let media = try TestMedia()
+        try await media.movie("grey.mov", seconds: 3, draw: { _, c in TestMedia.fill(c, 0.5, 0.5, 0.5) })
+        var early = Clip(id: "clip_e", content: .media(mediaID: "med_g"), start: t(5), duration: t(2), sourceStart: t(-1))
+        early.holdEdges = true
+        let clips = [
+            // Runs out of file at 3 s and holds its last frame to 5 s.
+            Clip(id: "clip_r", content: .media(mediaID: "med_g"), start: .zero, duration: t(5)),
+            // Holds its first frame from 5 s to 6 s.
+            early
+        ]
+        var project = smallProject(video: [Track(kind: .video, name: "V1", clips: clips)], media: [media.item("med_g", "grey.mov", seconds: 3)])
+        let ntsc = FrameRate(30000, 1001)
+        project.settings.frameRate = ntsc
+        let built = try await CompositionAssembler.build(RenderContext(project: project, folder: media.projectFolder))
+        let start = ExportPipeline.readStart(ExportPipeline.onFrame(t(5.5), step: ntsc.frameDuration), composition: built.composition, instructions: built.videoComposition.instructions)
+        XCTAssertLessThan(start, t(2.97), "before the first clip's held last frame")
+        XCTAssertEqual(start, ExportPipeline.onFrame(start, step: ntsc.frameDuration))
+    }
+
+    /// Nine clips each holding their first frame for their whole second:
+    /// backing up from 8.5 s crosses all nine. It gave up after eight
+    /// steps, inside the first clip's hold.
+    func testABackedUpStartCrossesAsManyHoldsAsItTakes() async throws {
+        let media = try TestMedia()
+        try await media.movie("grey.mov", seconds: 3, draw: { _, c in TestMedia.fill(c, 0.5, 0.5, 0.5) })
+        let clips = (0..<9).map { index -> Clip in
+            var clip = Clip(id: "clip_\(index)", content: .media(mediaID: "med_g"), start: t(Double(index) + 0.01), duration: t(1), sourceStart: t(-1))
+            clip.holdEdges = true
+            return clip
+        }
+        var project = smallProject(video: [Track(kind: .video, name: "V1", clips: clips)], media: [media.item("med_g", "grey.mov", seconds: 3)])
+        let ntsc = FrameRate(30000, 1001)
+        project.settings.frameRate = ntsc
+        let built = try await CompositionAssembler.build(RenderContext(project: project, folder: media.projectFolder))
+        let start = ExportPipeline.readStart(ExportPipeline.onFrame(t(8.5), step: ntsc.frameDuration), composition: built.composition, instructions: built.videoComposition.instructions)
+        XCTAssertLessThan(start, t(0.01), "before the first clip's hold")
     }
 
     /// When AVFoundation stalls anyway, the scan says so instead of waiting
@@ -174,6 +220,36 @@ final class FrameScannerTests: XCTestCase {
         XCTAssertEqual(frames.first?.time.seconds ?? 0, 3, accuracy: 0.001)
         XCTAssertTrue(zip(frames, frames.dropFirst()).allSatisfy { $1.time > $0.time }, "in order, none twice")
         XCTAssertEqual(QualityCheck.frameProblems(frames, in: project).map(\.start.seconds), [12])
+    }
+
+    /// A range inside one frame (1.010 to 1.025 s at 30 fps) measures the
+    /// frame showing at its start, as an export of it writes and the
+    /// privacy check reads; it measured nothing.
+    func testARangeInsideAFrameMeasuresTheFrameShowing() async throws {
+        let media = try TestMedia()
+        try await media.movie("grey.mov", seconds: 2, draw: { _, c in TestMedia.fill(c, 0.5, 0.5, 0.5) })
+        let clip = Clip(id: "clip_g", content: .media(mediaID: "med_g"), start: .zero, duration: t(2))
+        let project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_g", "grey.mov", seconds: 2)])
+        let frames = try await FrameScanner.scan(RenderContext(project: project, folder: media.projectFolder), ranges: [TimeRange(start: t(1.01), end: t(1.025))], width: 128)
+        XCTAssertEqual(frames.map(\.time), [t(1)])
+    }
+
+    /// The piece from 10 s at 29.97 fps was read from 10 s itself, off the
+    /// project's frames, so it read the timeline 10 ms before each of them,
+    /// and only one before the end of a timeline ending at 10.015 s: the
+    /// picture at 10 s, not the last frame (10.01 s) an export draws. Every
+    /// piece reads the project's own frames.
+    func testPiecesReadTheProjectsFramesAtNTSCRates() async throws {
+        let media = try TestMedia()
+        try await media.movie("grey.mov", seconds: 11, draw: { _, c in TestMedia.fill(c, 0.5, 0.5, 0.5) })
+        let end = t(10.015)
+        let clip = Clip(id: "clip_g", content: .media(mediaID: "med_g"), start: .zero, duration: end)
+        var project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_g", "grey.mov", seconds: 11)])
+        let ntsc = FrameRate(30000, 1001)
+        project.settings.frameRate = ntsc
+        let frames = try await FrameScanner.scan(RenderContext(project: project, folder: media.projectFolder), ranges: [TimeRange(start: t(9.5), end: end)], width: 128)
+        let first = t(9.5).frameIndex(at: ntsc)
+        XCTAssertEqual(frames.map(\.time), (first...300).map { Time.frames($0, at: ntsc) }, "the frames from the one showing at 9.5 s to the last, at 10.01 s")
     }
 
     /// AVFoundation's HDR to SDR conversion settles over a reader's first

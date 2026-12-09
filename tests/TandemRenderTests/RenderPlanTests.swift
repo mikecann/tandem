@@ -37,6 +37,9 @@ final class FakeAssets: RenderAssets, @unchecked Sendable {
         return whole ?? matteSpans[item.id]?.first { $0.span.contains(range) }?.url
     }
     func matteIsStandIn(for item: MediaItem, mode: CutoutMode?, covering range: TimeRange) -> Bool { matteIsStandIn(for: item) }
+    /// By media ID: converted copies of files macOS can't decode.
+    var converted: [String: URL] = [:]
+    func convertedURL(for item: MediaItem) -> URL? { converted[item.id] }
 }
 
 extension StackNode {
@@ -322,6 +325,69 @@ final class RenderPlanTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(plan.instructions.first { $0.range.contains(frame) }).stack.flatMap(\.clipIDs).last, "clip_b")
     }
 
+    /// Frames end where the exported file's do (`RenderPlanner.framesEnd`):
+    /// the render's end rounded to the nearest 600th of a second, less half
+    /// a 600th, as a frame whose start rounds to the end isn't in the file.
+    /// A last frame starting in what rounds away isn't one; one the end
+    /// rounds up past is.
+    func testFramesEndWhereTheExportedFileKeepsThem() throws {
+        let fps25 = FrameRate.fps25
+        let ntsc = FrameRate(30000, 1001)
+        for (end, rate, frames) in [
+            (1.0407, fps25, 26),   // 0.7 ms past frame 26's start: rounds to 1.040
+            (1.041, fps25, 27),    // exactly 1 ms past: rounds to 1.0417, after it
+            (1.0415, fps25, 27),
+            (1.04, fps25, 26),
+            (0.8015, ntsc, 25),    // 0.7 ms past 29.97 fps frame 24 (0.8008 s), rounds to 0.80167
+            (0.80082, ntsc, 24),   // 0.02 ms past it, rounds to 0.8, before it
+            (1.3007, FrameRate.fps30, 39),
+            (1.0017, ntsc, 30)     // frame 30 starts at 1.001 s, which the file rounds to 1.0017 s, the end
+        ] {
+            let last = FrameRenderer.lastFrameStart(before: t(end), rate: rate)
+            XCTAssertEqual(last.frameIndex(at: rate) + 1, Int64(frames), "\(end) s at \(rate.framesPerSecond) fps")
+        }
+        XCTAssertLessThanOrEqual(RenderPlanner.framesEnd(of: t(1.0415)), t(1.0415), "never past the render's own end")
+    }
+
+    /// The render isn't cut for it: a timeline ending 0.7 ms past a frame
+    /// keeps its pictures and sound to its end, and a transition's tail
+    /// past the last clip, ending 0.7 ms past a frame, keeps it too.
+    func testAnEndUnderAMillisecondPastAFrameCutsNothingFromTheRender() throws {
+        let rate = FrameRate.fps30
+        let a = mediaClip("clip_a", "med_cam", start: 0, duration: 1, source: 0)
+        let b = mediaClip("clip_b", "med_cam", start: 1, duration: 0.1, source: 5)
+        let dissolve = Transition(id: "tr_x", type: .dissolve, duration: t(0.6014), fromClipID: "clip_a", toClipID: "clip_b")
+        let sound = mediaClip("clip_s", "med_music", start: 0, duration: 1.1007, source: 0)
+        var p = project(video: [Track(kind: .video, name: "V1", clips: [a, b], transitions: [dissolve])], audio: [Track(kind: .audio, name: "A1", clips: [sound])])
+        p.settings.frameRate = rate
+        let plan = RenderPlanner.plan(p, format: nil, assets: nil)
+        XCTAssertEqual(plan.duration.seconds, 1.3007, accuracy: 0.00001, "the outgoing clip plays on for the dissolve's second half")
+        XCTAssertEqual(plan.audioSegments.first?.timeline.end, sound.end)
+        XCTAssertEqual(FrameRenderer.lastFrameStart(before: plan.duration, rate: rate), Time.frames(38, at: rate), "frame 39 starts in the sliver")
+    }
+
+    /// A transition longer than twice the clip before it (a clip trimmed
+    /// after the transition went on) plays its incoming clip from before
+    /// the timeline starts. Nothing is placed before 0: the incoming clip
+    /// starts there, that far into its head, and the transition plays as
+    /// far through as it is by then.
+    func testATransitionReachingBackBeforeTheStartPlacesNothingBeforeIt() throws {
+        let a = mediaClip("clip_a", "med_cam", start: 0, duration: 0.14, source: 10)
+        let b = mediaClip("clip_b", "med_cam", start: 0.14, duration: 0.2, source: 30, speed: 2)
+        let dissolve = Transition(id: "tr_x", type: .dissolve, duration: t(0.84), fromClipID: "clip_a", toClipID: "clip_b")
+        let plan = RenderPlanner.plan(project(video: [Track(kind: .video, name: "V1", clips: [a, b], transitions: [dissolve])]), format: nil, assets: nil)
+        XCTAssertTrue(plan.videoSegments.allSatisfy { $0.timeline.start >= .zero }, "\(plan.videoSegments.map(\.timeline))")
+        let incoming = try XCTUnwrap(plan.videoSegments.first { $0.clipID == "clip_b" })
+        XCTAssertEqual(incoming.timeline.start, .zero)
+        XCTAssertEqual(incoming.sourceStart, t(30) - t(0.14).scaled(by: 2), "0.14 s into its head, at 2x")
+        let first = try XCTUnwrap(plan.instructions.first)
+        XCTAssertEqual(first.range.start, .zero)
+        guard case .transition(let ref, let from, let to)? = first.stack.first else { return XCTFail("the dissolve plays from the start: \(first.stack)") }
+        XCTAssertEqual(ref.window.start, t(0.14) - t(0.42), "the window is the transition's own, before 0 and all")
+        XCTAssertEqual(from?.clipIDs, ["clip_a"])
+        XCTAssertEqual(to?.clipIDs, ["clip_b"])
+    }
+
     /// At a cut a hair after a frame (1.267 s, as Tandem prints frame 38
     /// at 30 fps), the next clip has that frame to itself. The one before
     /// drew under it too, which shows round a PiP or a cutout: one frame
@@ -390,6 +456,26 @@ final class RenderPlanTests: XCTestCase {
         let bare = RenderPlanner.plan(project(video: [Track(kind: .video, name: "Camera", clips: [pip])]), format: nil, assets: FakeAssets())
         XCTAssertEqual(bare.videoSegments.count, 1)
         XCTAssertFalse(bare.warnings.isEmpty)
+    }
+
+    /// A stretch made before the matte job took holds in starts on the
+    /// held time (5 s), a millisecond after the frame the hold shows. The
+    /// clip is still cut out from it, its hold showing the matte of the
+    /// frame under it, rather than the whole clip going uncut.
+    func testAStretchMissingAHeldFrameStillMattesItsClip() {
+        var clip = mediaClip("clip_h", "med_cam", start: 0, duration: 3, source: 6)
+        clip.video = VideoProperties(cutout: Cutout())
+        clip.holds = [HeldFrame(source: TimeRange(start: t(5.0333), end: t(7)), frame: t(5))]
+        let p = project(video: [Track(kind: .video, name: "Camera", clips: [clip])])
+        let old = FakeAssets()
+        old.matteSpans["med_cam"] = [(UpscaleSpan(start: 5, end: 10), URL(fileURLWithPath: "/tmp/matte-5-10.mov"))]
+        let mattes = RenderPlanner.plan(p, format: nil, assets: old).videoSegments.filter { $0.role == .matte }
+        XCTAssertEqual(mattes.map(\.clipID), ["clip_h"])
+        XCTAssertEqual(mattes.first?.holds.count, 0)
+        // One covering it (as the matte job now makes) mattes the hold too.
+        let covering = FakeAssets()
+        covering.matteSpans["med_cam"] = [(UpscaleSpan(start: 3, end: 10), URL(fileURLWithPath: "/tmp/matte-3-10.mov"))]
+        XCTAssertEqual(RenderPlanner.plan(p, format: nil, assets: covering).videoSegments.first { $0.role == .matte }?.holds.count, 1)
     }
 
     /// While a long take is matted, a clip whose stretch is done is cut out

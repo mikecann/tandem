@@ -119,6 +119,23 @@ final class PartFrameEndTests: XCTestCase {
         XCTAssertEqual(read.last, Time.frames(90, at: .fps30))
     }
 
+    /// A last frame of 0.7 ms: the exported file keeps time in 600ths of
+    /// a second, so its end rounds to 3.000 s and that frame isn't in it,
+    /// and every reader of the timeline reads to there
+    /// (`RenderPlanner.framesEnd`). The scans read it before: 90 frames in
+    /// the file, 91 read.
+    func testASliverTheFileRoundsAwayIsReadNowhere() async throws {
+        let (media, project) = try await fixture(fade: false, length: Time(seconds: 3.0007))
+        let file = try await exported(project, media)
+        let shown = try await PlaybackCheckTests.fileLooks(file.url)
+        XCTAssertEqual(shown.count, 90, "frames 0 to 89 in the file")
+        let read = try await privacyFrames(project, media, range: TimeRange(start: t(2.5), end: project.duration))
+        XCTAssertEqual(read.count, 15, "frames 75 to 89")
+        XCTAssertEqual(read.last, Time.frames(89, at: .fps30))
+        let scanned = try await FrameScanner.scan(RenderContext(project: project, folder: media.projectFolder), ranges: [TimeRange(start: .zero, end: project.duration)], width: 192)
+        XCTAssertEqual(scanned.count, 90)
+    }
+
     /// The reader takes the video in pieces of up to 10 s, so here its
     /// last piece is the part frame alone: a read 14 ms long.
     func testAPartFrameInAPieceOfItsOwnIsRead() async throws {
@@ -175,11 +192,4 @@ final class PartFrameEndTests: XCTestCase {
         let frames = try await FrameScanner.scan(context, ranges: [TimeRange(start: .zero, end: t(3))], width: 192)
         XCTAssertEqual(frames.count, 90, "frames 0 to 89")
     }
-}
-
-private final class LockedTimes: @unchecked Sendable {
-    private let lock = NSLock()
-    private var times: [Time] = []
-    var value: [Time] { lock.withLock { times } }
-    func set(_ new: [Time]) { lock.withLock { times = new } }
 }

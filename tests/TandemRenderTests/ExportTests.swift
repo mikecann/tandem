@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import IOKit.pwr_mgt
 import XCTest
 import TandemCore
@@ -263,6 +264,140 @@ final class ExportTests: XCTestCase {
         generator.requestedTimeToleranceAfter = .zero
         let first = Bitmap(try await generator.image(at: .zero).image)
         XCTAssertEqual(TestMedia.readIndex(first, in: CGRect(x: 0, y: 0, width: 320, height: 180)), 15)
+    }
+
+    /// The indexes drawn on every picture in an exported file, in order.
+    func fileIndexes(_ url: URL) async throws -> [Int] {
+        let asset = AVURLAsset(url: url)
+        let track = try await asset.loadTracks(withMediaType: .video)[0]
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        var indexes: [Int] = []
+        while let sample = output.copyNextSampleBuffer() {
+            guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
+            indexes.append(TestMedia.readIndex(Bitmap(CIImage(cvPixelBuffer: pixels), size: CGSize(width: 320, height: 180)), in: CGRect(x: 0, y: 0, width: 320, height: 180)))
+        }
+        return indexes
+    }
+
+    /// The pictures in an export of part of the timeline are the project's
+    /// frames, the ones the privacy check reads. At 2x a 30 fps project's
+    /// frames show the file's even frames; read from 1.53 s, between two of
+    /// them, an export showed odd ones (91, 93, ...) that the privacy check
+    /// never read. Its sound still starts at 1.53 s, as asked.
+    func testAPartExportStartingBetweenFramesShowsTheProjectsFrames() async throws {
+        let media = try TestMedia()
+        try await media.movie("index.mov", seconds: 8, draw: { TestMedia.drawIndex($0 % 256, $1) })
+        let clip = Clip(id: "clip_i", content: .media(mediaID: "med_i"), start: .zero, duration: t(3), speed: 2)
+        let project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_i", "index.mov", seconds: 8)])
+        let out = media.folder.appendingPathComponent("part.mp4")
+        let result = try await Exporter(
+            context: RenderContext(project: project, folder: media.projectFolder),
+            preset: preset(loudness: nil, range: TimeRange(start: t(1.53), end: t(2))),
+            output: out
+        ).run()
+        XCTAssertEqual(result.duration, t(2) - t(1.53), "the range as asked")
+        let indexes = try await fileIndexes(out)
+        XCTAssertEqual(indexes, Array(stride(from: 90, to: 120, by: 2)), "frames 45 to 59 of the project, from the one showing at 1.53 s")
+    }
+
+    /// A frame the privacy check doesn't read isn't in an export's file at
+    /// all, not even trimmed off by its edit list. At 29.97 fps frame 30
+    /// starts at 1.001 s; in a timeline ending at 1.0017083 s the file
+    /// rounds it onto the end, so the check stops before it. Exported from
+    /// frame 24 (0.8008 s), the file's own clock rounds the two apart and
+    /// kept it, or kept its sample in the file.
+    func testAPartExportHoldsNoFrameThePrivacyCheckSkips() async throws {
+        let media = try TestMedia()
+        try await media.movie("ntsc.mov", seconds: 2, ntsc: true, draw: { TestMedia.drawIndex($0 % 256, $1) })
+        let ntsc = FrameRate(30000, 1001)
+        let end = Time.frames(30, at: ntsc) + Time(flicks: Time.flicksPerSample48k * 34)
+        let clip = Clip(id: "clip_i", content: .media(mediaID: "med_i"), start: .zero, duration: end)
+        var project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_i", "ntsc.mov", seconds: 2)])
+        project.settings.frameRate = ntsc
+        XCTAssertEqual(FrameRenderer.lastFrameStart(before: end, rate: ntsc), Time.frames(29, at: ntsc), "the checks stop at frame 29")
+        let out = media.folder.appendingPathComponent("part.mov")
+        _ = try await Exporter(
+            context: RenderContext(project: project, folder: media.projectFolder),
+            preset: preset(loudness: nil, range: TimeRange(start: Time.frames(24, at: ntsc), end: end)),
+            output: out
+        ).run()
+        let track = try await AVURLAsset(url: out).loadTracks(withMediaType: .video)[0]
+        var samples = 0
+        if let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder() {
+            repeat { samples += 1 } while cursor.stepInDecodeOrder(byCount: 1) == 1
+        }
+        XCTAssertEqual(samples, 6, "frames 24 to 29")
+        let indexes = try await fileIndexes(out)
+        XCTAssertEqual(indexes, Array(24...29))
+    }
+
+    /// From under half a 600th of a second before a frame (1.033 s at 30
+    /// fps, 0.33 ms before frame 31: a third of all times written to the
+    /// millisecond), the frame showing at the start and the next one both
+    /// landed on the file's first tick. Frame 31 goes in at the start.
+    func testAPartExportStartingJustBeforeAFrameWritesIt() async throws {
+        let media = try TestMedia()
+        try await media.movie("index.mov", seconds: 3, draw: { TestMedia.drawIndex($0, $1) })
+        let clip = Clip(id: "clip_i", content: .media(mediaID: "med_i"), start: .zero, duration: t(3))
+        let project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_i", "index.mov", seconds: 3)])
+        let out = media.folder.appendingPathComponent("close.mp4")
+        _ = try await Exporter(
+            context: RenderContext(project: project, folder: media.projectFolder),
+            preset: preset(loudness: nil, range: TimeRange(start: t(1.033), end: t(1.5))),
+            output: out
+        ).run()
+        let indexes = try await fileIndexes(out)
+        XCTAssertEqual(indexes, Array(31...44))
+        // Every picture the file holds, on a time of its own.
+        let times = try await sampleTimes(out)
+        XCTAssertEqual(times.count, indexes.count, "\(times)")
+        XCTAssertEqual(Set(times).count, times.count, "\(times)")
+    }
+
+    /// The presentation times of a file's video samples as stored, in its
+    /// track's timescale, without decoding them.
+    func sampleTimes(_ url: URL) async throws -> [CMTimeValue] {
+        let asset = AVURLAsset(url: url)
+        let track = try await asset.loadTracks(withMediaType: .video)[0]
+        let scale = try await track.load(.naturalTimeScale)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        var times: [CMTimeValue] = []
+        while let sample = output.copyNextSampleBuffer() {
+            guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
+            times.append(CMTimeConvertScale(CMSampleBufferGetPresentationTimeStamp(sample), timescale: scale, method: .roundHalfAwayFromZero).value)
+        }
+        return times.sorted()
+    }
+
+    /// A part export too short for a frame the file keeps is refused before
+    /// anything is encoded. One that holds a single frame (a 25 fps
+    /// timeline ending at 1.0408125 s, exported from 1.0395 s: one 600th
+    /// long) writes the frame showing at its start, which the privacy check
+    /// reads at 1.0 s.
+    func testAPartExportTooShortForAFrameIsRefusedAndOneFrameLongWritesIt() async throws {
+        let media = try TestMedia()
+        try await media.movie("index.mov", seconds: 2, fps: 25, draw: { TestMedia.drawIndex($0, $1) })
+        let end = t(1.0408125)
+        let clip = Clip(id: "clip_i", content: .media(mediaID: "med_i"), start: .zero, duration: end)
+        var project = smallProject(video: [Track(kind: .video, name: "V1", clips: [clip])], media: [media.item("med_i", "index.mov", seconds: 2)])
+        project.settings.frameRate = .fps25
+        let context = RenderContext(project: project, folder: media.projectFolder)
+        do {
+            _ = try await Exporter(context: context, preset: preset(loudness: nil, range: TimeRange(start: t(0.5), end: t(0.5005))), output: media.folder.appendingPathComponent("sliver.mp4")).run()
+            XCTFail("a 0.5 ms export was written")
+        } catch {
+            XCTAssertTrue("\(error)".contains("too short to hold a frame"), "\(error)")
+        }
+        let out = media.folder.appendingPathComponent("one.mp4")
+        _ = try await Exporter(context: context, preset: preset(loudness: nil, range: TimeRange(start: t(1.0395), end: end)), output: out).run()
+        let indexes = try await fileIndexes(out)
+        XCTAssertEqual(indexes, [25])
     }
 
     func testAlternateFormatAndSilentAudio() async throws {

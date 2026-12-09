@@ -25,7 +25,16 @@ struct CheckCache: Sendable {
     /// while a new version is made).
     /// 4: pieces with HDR video are read from a second before them
     /// (`FrameScanner.hdrLeadIn`), so their first frame isn't brighter.
-    static let version = 4
+    /// 5: held frames show the file frame stills do
+    /// (`RenderedHold.shownTime`), a transition reaching back before 0 draws
+    /// its incoming clip, a sliver the exported file rounds away at the end
+    /// isn't read (`RenderPlanner.framesEnd`), and the check reads a
+    /// transition's tail past the last clip.
+    /// 6: pieces are read from project frames (`FrameScanner`), where 5's
+    /// could hold pictures between them at 29.97 fps.
+    /// 7: a cutout whose older matte stretch misses a held frame keeps its
+    /// subject over the hold, where 6's pieces could have it vanish.
+    static let version = 7
     /// The newest pieces are kept up to this many bytes.
     static let sizeLimit: Int64 = 256 * 1024 * 1024
 
@@ -37,13 +46,20 @@ struct CheckCache: Sendable {
 
     /// The scan of `ranges`, from the cache where each piece is there and
     /// from `render` for the rest (the missing pieces, joined where they
-    /// touch), which are then kept.
+    /// touch), which are then kept. `framesEnd` is where the render's
+    /// frames end (`FrameRenderer.framesEnd`). Each range is read from the
+    /// frame showing at its start, as the scan reads it
+    /// (`FrameScanner.scan`), so the piece starting there keeps that frame:
+    /// from 1.010 s, the frame at 1.000 s was read and then dropped as
+    /// outside the piece, the composite's and the screen recording's alike.
     func scan(
-        project: Project, analysis: AnalysisSource, ranges: [TimeRange], width: Int, scanlines: Bool,
+        project: Project, analysis: AnalysisSource, ranges: [TimeRange], framesEnd end: Time, width: Int, scanlines: Bool,
         render: @Sendable ([TimeRange]) async throws -> [FrameStats]
     ) async throws -> [FrameStats] {
+        let rate = project.settings.frameRate
+        let ranges = ranges.map { TimeRange(start: Time.frames(max(.zero, $0.start).frameIndex(at: rate), at: rate), end: $0.end) }
         let pieces = QualityCheck.pieces(of: ranges, every: FrameScanner.pieceLength)
-        let keys = pieces.map { key(for: $0, project: project, analysis: analysis, width: width, scanlines: scanlines) }
+        let keys = pieces.map { key(for: $0, project: project, analysis: analysis, width: width, scanlines: scanlines, framesEnd: end) }
         var found: [[FrameStats]?] = keys.map(load)
         let missing = found.indices.filter { found[$0] == nil }
         if !missing.isEmpty {
@@ -76,9 +92,13 @@ struct CheckCache: Sendable {
         /// The matte served, by media ID: a stand-in renders differently
         /// from none, though neither is "ready".
         var mattes: [String: String]
+        /// Where the render's frames end, when that's inside the piece:
+        /// the last frames it has depend on it, and a clip far off (past
+        /// the margin) can move it.
+        var framesEnd: Int64?
     }
 
-    func key(for piece: TimeRange, project: Project, analysis: AnalysisSource, width: Int, scanlines: Bool) -> String {
+    func key(for piece: TimeRange, project: Project, analysis: AnalysisSource, width: Int, scanlines: Bool, framesEnd: Time) -> String {
         // Transitions reach this far either side of a cut.
         let longest = project.videoTracks.flatMap(\.transitions).map(\.duration).max() ?? .zero
         let margin = max(Time(seconds: 1), longest)
@@ -100,7 +120,8 @@ struct CheckCache: Sendable {
         }
         let inputs = Inputs(
             version: Self.version, width: width, scanlines: scanlines, start: piece.start.flicks, end: piece.end.flicks,
-            settings: project.settings, tracks: tracks, media: media, ready: ready, mattes: mattes
+            settings: project.settings, tracks: tracks, media: media, ready: ready, mattes: mattes,
+            framesEnd: framesEnd < piece.end ? framesEnd.flicks : nil
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys

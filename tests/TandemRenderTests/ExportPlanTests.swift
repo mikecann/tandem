@@ -1,5 +1,6 @@
 import XCTest
 import TandemCore
+import TandemMedia
 @testable import TandemRender
 
 /// Presets set the quality (codec, bitrate, resolution class) and the
@@ -240,4 +241,69 @@ final class ExportPlanTests: XCTestCase {
         XCTAssertEqual(ExportPlan.megabits(11_300_000), "11.3 Mbps")
         XCTAssertEqual(ExportPlan.megabits(320_000), "0.3 Mbps")
     }
+
+    /// An export of part of the timeline reads from a project frame (the
+    /// frames the privacy check reads) and keeps its range as asked, so
+    /// its sound starts where it was asked to, even a sound-only WAV.
+    func testAPartExportReadsFromAProjectFrameAndKeepsItsRange() {
+        let project = Project(name: "Test", settings: canvas(320, 180), media: [], videoTracks: [], audioTracks: [])
+        let context = RenderContext(project: project, folder: ProjectFolder(root: URL(fileURLWithPath: NSTemporaryDirectory())))
+        let asked = TimeRange(start: t(1.032), end: t(2))
+        let preset = ExportPreset(name: "Part", range: asked)
+        let range = ExportPipeline(context: context, preset: preset, output: URL(fileURLWithPath: "/tmp/part.wav"), progress: { _ in }).exportRange(t(10))
+        XCTAssertEqual(range, asked)
+        let times = ExportPipeline.pictureTimes(from: t(1.032), range: range, duration: t(10), rate: .fps30)
+        XCTAssertEqual(times.read, Time.frames(30, at: .fps30))
+        XCTAssertEqual(times.first, Time.frames(30, at: .fps30), "the frame showing at 1.032 s")
+        XCTAssertTrue(times.writes)
+        // Frame 31 starts 0.33 ms after 1.033 s, less than half a 600th:
+        // it would land on the start's tick, so it goes in at the start.
+        let close = TimeRange(start: t(1.033), end: t(2))
+        XCTAssertEqual(ExportPipeline.pictureTimes(from: close.start, range: close, duration: t(10), rate: .fps30).first, Time.frames(31, at: .fps30))
+        // Under half a 600th long: no frame the file keeps.
+        let sliver = TimeRange(start: t(1), end: t(1.0005))
+        XCTAssertFalse(ExportPipeline.pictureTimes(from: sliver.start, range: sliver, duration: t(10), rate: .fps30).writes)
+    }
+
+    /// A dissolve from a clip of a file macOS can't decode into a last clip
+    /// shorter than half of it plays the outgoing clip on past the end once
+    /// the file is converted. Where the render's frames end is worked out
+    /// with the converted copy, as the export has it; a plan without it
+    /// left the clip out and stopped at the project's end, so the check
+    /// read none of the tail.
+    func testFramesEndCountsAConvertedClipsTransitionTail() async throws {
+        var animation = MediaItem(id: "med_anim", path: "anim.mov", kind: .video, role: .broll, duration: t(10), frameRate: .fps30, width: 320, height: 180, hasVideo: true)
+        animation.undecodableCodec = "rle "
+        let plain = MediaItem(id: "med_plain", path: "plain.mov", kind: .video, role: .broll, duration: t(10), frameRate: .fps30, width: 320, height: 180, hasVideo: true)
+        var track = Track(kind: .video, name: "V1", clips: [
+            Clip(id: "clip_a", content: .media(mediaID: "med_anim"), start: t(1), duration: t(0.9), sourceStart: t(1)),
+            Clip(id: "clip_b", content: .media(mediaID: "med_plain"), start: t(1.9), duration: t(0.1), sourceStart: t(5))
+        ])
+        track.transitions = [Transition(id: "tr_tail", type: .dissolve, duration: t(0.6), fromClipID: "clip_a", toClipID: "clip_b")]
+        let project = smallProject(video: [track], media: [animation, plain])
+        let folder = ProjectFolder(root: FileManager.default.temporaryDirectory)
+        let assets = FakeAssets()
+        assets.converted["med_anim"] = URL(fileURLWithPath: "/tmp/anim-converted.mov")
+        var context = RenderContext(project: project, folder: folder)
+        context.assets = assets
+        let end = await FrameRenderer.framesEnd(of: context)
+        XCTAssertGreaterThan(end, t(2.1), "the outgoing clip plays on to 2.2 s")
+        context.assets = nil
+        let unconverted = await FrameRenderer.framesEnd(of: context)
+        XCTAssertLessThanOrEqual(unconverted, t(2), "left out until it's converted, as the export leaves it")
+        // Without the export's end, the privacy check reads on through the
+        // tail the converted file would draw.
+        let asked = LockedTimes()
+        _ = try await PrivacyCheck.run(project: project, ranges: [TimeRange(start: t(1), end: t(2))], folder: nil) { times, _ in
+            asked.set(asked.value + times)
+            return times.map { ReadFrame(time: $0, lines: []) }
+        }
+        XCTAssertGreaterThan(asked.value.max() ?? .zero, t(2.1))
+        // And what's read there is traced to the clip that shows it.
+        let found = try await PrivacyCheck.run(project: project, ranges: [TimeRange(start: t(1), end: t(2))], folder: nil) { times, _ in
+            times.map { ReadFrame(time: $0, lines: $0 >= t(2.05) ? [ReadLine(text: "jane@example.com", box: CGRect(x: 0.2, y: 0.3, width: 0.3, height: 0.02))] : []) }
+        }
+        XCTAssertEqual(found.problems.first?.message.contains("anim.mov"), true, "\(found.problems.map(\.message))")
+    }
+
 }

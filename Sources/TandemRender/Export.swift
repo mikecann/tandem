@@ -137,12 +137,26 @@ final class ExportPipeline: @unchecked Sendable {
         renderContext.upscalesZooms = true
         let (ready, converted) = await timed("convert") { await ConvertedMedia.prepare(renderContext, priority: waiting ? .interactive : .timeline) }
         var notes = converted
+        // A range too short to hold a frame of the video (under half a
+        // 600th of a second, or inside the sliver of a last frame the file
+        // rounds away) is refused before anything is made for it (zoom
+        // copies), not after the encoder found it had nothing to write.
+        // The plan's end is the built composition's.
+        var pictureStarts: [String: Time] = [:]
+        if !audioOnly {
+            let plan = RenderPlanner.plan(ready.project, format: ready.format, assets: ready.assets)
+            let range = exportRange(plan.duration)
+            if range.duration > .zero, !Self.pictureTimes(from: range.start, range: range, duration: plan.duration, rate: context.project.settings.frameRate).writes {
+                throw RenderError.export("\(range.start) to \(range.end) is too short to hold a frame of the video. Export a longer stretch, or just its sound.")
+            }
+            pictureStarts = await ZoomUpscaling.pictureStarts(ready, plan: plan)
+        }
         // Sharpened copies for zooms into screen recordings: the first half
         // of the bar when any are missing, as they take a while.
         // A sound-only export draws no frames.
-        if !audioOnly, !ZoomUpscaling.missingCopies(ready, range: preset.range).isEmpty {
+        if !audioOnly, !ZoomUpscaling.missingCopies(ready, range: preset.range, pictureStarts: pictureStarts).isEmpty {
             notes += await timed("upscale") {
-                await ZoomUpscaling.prepare(ready, range: preset.range, priority: waiting ? .interactive : .timeline, cancelled: { [weak self] in self?.isCancelled ?? true }) { self.report(0.5 * $0) }
+                await ZoomUpscaling.prepare(ready, range: preset.range, pictureStarts: pictureStarts, priority: waiting ? .interactive : .timeline, cancelled: { [weak self] in self?.isCancelled ?? true }) { self.report(0.5 * $0) }
             }
             try throwIfCancelled()
             lock.withLock { progressFloor = 0.5 }
@@ -334,11 +348,27 @@ final class ExportPipeline: @unchecked Sendable {
     /// little earlier if a layer's file is on leading frames AVFoundation
     /// can't seek to there (a reader starting on them stalls), or a layer is
     /// partway through a held frame (see `heldFrameStart`). The frames in
-    /// between are read and dropped.
+    /// between are read and dropped. A start it moves is on a project
+    /// frame.
     static func readStart(_ start: Time, composition: AVComposition, instructions: [any AVVideoCompositionInstructionProtocol]) -> Time {
         var time = start
-        for _ in 0..<8 {
-            guard let instruction = instructions.first(where: { CMTimeRangeContainsTime($0.timeRange, time: time.cmTime) }) as? TandemInstruction else { break }
+        // Until it settles: each step backs up, so it ends at the latest at
+        // 0. It gave up after 8, and nine clips each holding their first
+        // frame left it inside the first one's hold. Past the cap (which
+        // a real timeline doesn't reach), the timeline's start, where
+        // nothing is behind.
+        var settled = false
+        for _ in 0..<10_000 {
+            // At the timeline's start nothing is behind it, and `onFrame`
+            // can't move a start before 0, so it would never settle.
+            if time <= .zero {
+                settled = true
+                break
+            }
+            guard let instruction = instructions.first(where: { CMTimeRangeContainsTime($0.timeRange, time: time.cmTime) }) as? TandemInstruction else {
+                settled = true
+                break
+            }
             var earliest = time
             for layer in instruction.stack.flatMap(\.layers) {
                 guard let clip = instruction.scene.clips[layer.clipID], !clip.clip.freezeFrame else { continue }
@@ -349,7 +379,10 @@ final class ExportPipeline: @unchecked Sendable {
                 for (source, track, leftOut) in used {
                     // Frames left out of the composition are decoded directly.
                     guard track != nil, let map = source?.leading, !(leftOut?.contains(time) ?? false) else { continue }
-                    let media = Time(cmTime: clip.mediaTime(at: time))
+                    // Where the track is, which plays straight through a
+                    // hold (the compositor draws it): a reader starting
+                    // just after one is on the file's frames there.
+                    let media = Time(cmTime: clip.trackMediaTime(at: time))
                     guard let window = map.window(containing: media) else { continue }
                     let speed = max(clip.clip.speed, 0.0001)
                     let back = time - (media - window.start).scaled(by: 1 / speed) - instruction.scene.frameDuration
@@ -362,10 +395,77 @@ final class ExportPipeline: @unchecked Sendable {
                     earliest = min(earliest, held)
                 }
             }
-            if earliest >= time { break }
-            time = max(.zero, earliest)
+            if earliest >= time {
+                settled = true
+                break
+            }
+            // On a project frame, as reading starts (a reader's frames step
+            // on from its start), and checked again there: moved onto a
+            // frame only afterwards, a start backed up to an edge between
+            // frames (a held frame starting at 5 s at 29.97 fps) went back
+            // into the held frame or leading frames before that edge.
+            time = onFrame(earliest, step: instruction.scene.frameDuration)
         }
-        return time
+        return settled ? time : .zero
+    }
+
+    /// The start of the project frame `time` is in (frames `step` long),
+    /// and 0 before the timeline.
+    static func onFrame(_ time: Time, step: Time) -> Time {
+        guard time > .zero, step > .zero else { return .zero }
+        return Time(flicks: time.flicks / step.flicks * step.flicks)
+    }
+
+    /// Which pictures an export reads and writes (`pictureTimes`).
+    struct PictureTimes: Equatable {
+        /// Where reading starts: a project frame.
+        var read: Time
+        /// The project frame whose picture goes in at the range's start.
+        var first: Time
+        /// No later frame from here on goes in the file.
+        var cutoff: Time
+        /// Whether there's a picture to write at all.
+        var writes: Bool
+    }
+
+    /// Which pictures an export reads and writes, so every one is a picture
+    /// the privacy check and the check read too: theirs are the project's
+    /// frames, drawn at their start times, up to `RenderPlanner.framesEnd`.
+    ///
+    /// `read`: reading starts on a project frame at or before `start`
+    /// (`readStart` can back it up to anywhere), as a reader's frames step
+    /// on from its start; read from between two frames, a clip at another
+    /// speed showed frames of its file no project frame does.
+    ///
+    /// `first`: the picture written at the range's start (the sound starts
+    /// exactly there) is the project frame showing there. The file keeps
+    /// time in 600ths of a second from the range's start, so when the next
+    /// frame starts under half a 600th after it (`--from 1.033` at 30 fps,
+    /// 0.33 ms before frame 31) the two would land on the same tick: that
+    /// next frame goes in at the start instead, when it's written at all
+    /// (not past the end, where the one showing at the start is the last).
+    ///
+    /// `cutoff`: the privacy check reads frames starting before
+    /// `framesEnd(duration)`; the file keeps those starting before
+    /// `start + framesEnd(range.duration)`, which can round differently
+    /// (29.97 fps frame 30 at 1.001 s, in a timeline ending at 1.0017 s,
+    /// exported from 0.8008 s). Frames after the first go in only before
+    /// both, and none past it is written at all.
+    ///
+    /// `writes`: false when even the first picture is outside them (a range
+    /// shorter than half a 600th, or inside the sliver of a frame the file
+    /// rounds away at the end), so the export can say so before it starts.
+    static func pictureTimes(from start: Time, range: TimeRange, duration: Time, rate: FrameRate) -> PictureTimes {
+        let step = rate.frameDuration
+        let read = onFrame(start, step: step)
+        let tick = Time.flicksPerSecond / RenderPlanner.fileTimescale
+        let timelineEnd = RenderPlanner.framesEnd(of: duration)
+        let fileEnd = range.start + RenderPlanner.framesEnd(of: range.duration)
+        var first = onFrame(range.start, step: step)
+        let next = first + step
+        if first < range.start, (next - range.start).flicks * 2 < tick, next < min(timelineEnd, fileEnd) { first = next }
+        let writes = first < timelineEnd && fileEnd > range.start
+        return PictureTimes(read: min(read, first), first: first, cutoff: min(timelineEnd, fileEnd), writes: writes)
     }
 
     /// Where the held frame showing at `time` on a track starts, if one is:
@@ -424,8 +524,20 @@ final class ExportPipeline: @unchecked Sendable {
         try throwIfCancelled()
         let reader = try AVAssetReader(asset: built.composition)
         // Reading may start a little early (see `readStart`); frames and
-        // sound before the range are dropped.
-        let readFrom = Self.readStart(range.start, composition: built.composition, instructions: built.videoComposition.instructions)
+        // sound before the range are dropped. It starts on one of the
+        // project's frames (`pictureTimes`).
+        // From the frame showing at the start, backed up from there, as the
+        // privacy check and the check's scan do: backed up from the start
+        // itself and then moved onto a frame, it could land inside leading
+        // frames AVFoundation can't decode from a seek.
+        let times = Self.pictureTimes(
+            from: Self.readStart(Self.onFrame(range.start, step: fps.frameDuration), composition: built.composition, instructions: built.videoComposition.instructions),
+            range: range, duration: built.duration, rate: fps
+        )
+        let readFrom = times.read
+        let first = times.first.cmTime
+        let cutoff = times.cutoff.cmTime
+        let writes = times.writes
         reader.timeRange = CMTimeRange(start: readFrom.cmTime, end: range.end.cmTime)
         let pictures = AVAssetReaderVideoCompositionOutput(videoTracks: videoTracks, videoSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -469,24 +581,27 @@ final class ExportPipeline: @unchecked Sendable {
         let fed = DispatchGroup()
         fed.enter()
         let feeder = Thread { [weak self] in
-            // When reading starts early, the frame showing at the range's
-            // start is the last one before it: it goes in at the start.
-            var showing: CVImageBuffer?
+            // Frames read before the first picture (`pictureTimes`) are
+            // dropped. The first goes in at the range's start once the
+            // next one says how long it shows, then each frame at its own
+            // time, up to the cutoff.
+            var pending: CVImageBuffer?
             while !stop.isSet, !(self?.isCancelled ?? true), let sample = source.value.output.copyNextSampleBuffer() {
                 encoder.noteProgress()
                 let time = CMSampleBufferGetPresentationTimeStamp(sample)
                 guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
-                if CMTimeCompare(time, firstWanted) < 0 {
-                    showing = pixels
+                if CMTimeCompare(time, first) <= 0 {
+                    if writes { pending = pixels }
                     continue
                 }
-                if let held = showing, CMTimeCompare(time, firstWanted) > 0 {
+                if CMTimeCompare(time, cutoff) >= 0 { break }
+                if let held = pending {
                     encoder.encode(held, at: firstWanted, duration: CMTimeSubtract(time, firstWanted))
+                    pending = nil
                 }
-                showing = nil
                 encoder.encode(pixels, at: time, duration: frameDuration)
             }
-            if let held = showing, !stop.isSet {
+            if let held = pending, !stop.isSet {
                 encoder.encode(held, at: firstWanted, duration: frameDuration)
             }
             encoder.finish()
@@ -568,8 +683,14 @@ final class ExportPipeline: @unchecked Sendable {
             AVEncoderBitRateKey: preset.audioBitrate
         ])
         audioInput.expectsMediaDataInRealTime = false
+        // The file keeps time in 600ths of a second (`RenderPlanner.fileTimescale`),
+        // its end and its frames' starts, as AVFoundation would pick anyway;
+        // said here so the frames it keeps are the ones every reader of the
+        // timeline reads (`RenderPlanner.framesEnd`).
+        videoInput.mediaTimeScale = CMTimeScale(RenderPlanner.fileTimescale)
         writer.add(videoInput)
         writer.add(audioInput)
+        writer.movieTimeScale = CMTimeScale(RenderPlanner.fileTimescale)
         guard writer.startWriting() else { throw writer.error ?? RenderError.export("couldn't start writing") }
         writer.startSession(atSourceTime: range.start.cmTime)
 
@@ -672,6 +793,10 @@ final class ExportPipeline: @unchecked Sendable {
         let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
         writer.add(input)
+        // The file keeps time in 600ths of a second (`RenderPlanner.fileTimescale`),
+        // said here so the frames it keeps are the ones every reader of the
+        // timeline reads (`RenderPlanner.framesEnd`).
+        writer.movieTimeScale = CMTimeScale(RenderPlanner.fileTimescale)
         guard writer.startWriting() else { throw writer.error ?? RenderError.export("couldn't start writing") }
         writer.startSession(atSourceTime: range.start.cmTime)
         let frames = Int((range.duration.seconds * Double(AudioBuffers.sampleRate)).rounded())

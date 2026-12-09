@@ -66,10 +66,30 @@ Project ──RenderPlanner──▶ RenderPlan (pure)
   last). A one-sided
   transition sits inside its clip. Short clips with overlapping transitions
   nest: `(A to B) to C`.
-- Speed uses `scaleTimeRange`; a freeze frame is one frame stretched; media
-  that runs out holds its edge frame (video, first or last; the direct
-  decode path clamps to the first frame too) or goes quiet (audio). That's
-  how a clip with `holdEdges` runs past its file, too.
+- Speed uses `scaleTimeRange`. One known disagreement is left: reading a
+  scaled edit, an AVAssetReader (exports and the check) works out a file
+  time 10 to 100 µs short, so where a frame's exact file time is a file
+  frame's start (every other frame of a 30 fps file at 1.5x in a 30 fps
+  project) it shows the frame before, while stills and the player show
+  the frame itself (`Clip.pictureTime`). Placing the picture a little
+  later in its file fixed some cases and broke others (off-grid starts,
+  29.97 fps files, files without a frame table), and decoding the leftover
+  frames directly opened a reader per layer per frame, so it was dropped.
+  The playback check keeps this as a known failure (`PlaybackCheckTests.knownFailures`).
+  Media that runs out holds its
+  edge frame (video, first or last; the direct decode path clamps to the
+  first frame too) or goes quiet (audio). That's how a clip with
+  `holdEdges` runs past its file, too.
+- Freeze frames and frames held over a flash (`Clip.holds`) are drawn by the
+  compositor, decoded once through `FrameRecovery` and kept. A freeze isn't
+  on the tracks at all; a held clip's track plays straight through its
+  holds. As a stretched slice of one sample, readers and the player picked
+  different frames from it, and kept showing it for frames after the hold.
+  A hold shows the frame showing a millisecond before its held time
+  (`RenderedHold.shownTime`), as holds always have, everywhere including
+  redaction safety.
+- Nothing is placed before 0: a transition longer than twice the clip
+  before it plays its incoming clip from there, that far into its head.
 - Instructions split at every visible clip edge and transition edge.
 - Edges of clips on video tracks, and of transitions, within a millisecond of a frame
   boundary are moved onto it (`RenderPlanner.onFrames`): a start to the
@@ -80,6 +100,32 @@ Project ──RenderPlanner──▶ RenderPlan (pure)
   clip ending a sample before the frame and the next starting a sample
   after. Nothing covered the frame and it drew black (the Abstract talk
   Shorts, Nov 2026).
+- Frames end where an export's file keeps them (`RenderPlanner.framesEnd`).
+  The file keeps time in 600ths of a second, its end and each frame's start
+  rounded to the nearest, and a frame whose start rounds to the end isn't
+  in it: a last frame the timeline ends 0.7 ms into at 25 fps, or 29.97
+  fps frame 30 (1.001 s, rounded to 1.0017 s) in a timeline ending at
+  1.0017 s. Stills, the check's scan and the privacy check don't read
+  those either; a frame the end rounds up past (1 ms, 1.5 ms, 14 ms) is in
+  every path. Nothing is cut from the render for it: clips, transitions
+  and sound play to the end.
+- An export's pictures are the frames the privacy check reads
+  (`ExportPipeline.pictureTimes`). It reads from a project frame, even
+  when it starts early (`readStart`) or its range starts between two, so
+  its pictures are the project's frames: the one showing at the range's
+  start goes in at the start, and the sound starts exactly where asked.
+  When the next frame starts under half a 600th after the range's start
+  (`--from 1.033` at 30 fps) the two would share the file's first tick, so
+  that next frame goes in at the start instead. No picture from the frame
+  cutoff on is written at all, the earlier of the timeline's (`framesEnd`)
+  and the file's own, which a part export times from its start. A range
+  too short for any frame the file keeps is refused before encoding, with
+  a message saying so. The check reads to the render's end too,
+  transition tails past the last clip included (planned with converted
+  copies of files macOS can't decode, as the export has them), and its
+  cache keys a piece by where the frames end when that's inside it. Its
+  pieces (every 10 s, and the HDR lead-in) are read from project frames,
+  as the export is, so at 29.97 fps they read the same frames.
 - Graphic clips (`.graphic`) with a built-in template, the section card
   (`sectionCard`), are drawn by the compositor like titles. Other graphic
   templates aren't rendered yet: there's no rendered-file contract, and
@@ -724,6 +770,15 @@ why full exports were fine. So:
   too) and keeping the reader open so the next frames continue from it. The
   compositor uses it for frames left out, for any window frame in a grab,
   and whenever AVFoundation hands it no frame for a layer that should show.
+  Held and frozen pictures are kept by file and time, up to 512 MB of
+  them (and at most 256), so nine layers held at once each decode once
+  rather than pushing each other out every frame, and one asked for by
+  several frames at once is decoded once. Several readers of one file are
+  kept at different places, and readers are opened, read and closed
+  outside its lock, so the check's four readers don't wait on each other.
+  It lets everything go when memory runs short and when the last project
+  closes. A held time past a file's end shows its last frame, however
+  short that is.
 - A range export starting inside a window reads from a moment before it and
   drops what comes before the range (the frame showing at the start goes in
   at the start).

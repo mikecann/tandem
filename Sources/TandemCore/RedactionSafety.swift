@@ -318,7 +318,7 @@ public enum RedactionSafety {
     public static func heldSource(_ requested: Time, media: MediaItem?, frame: Time) -> Time {
         let rate = media?.frameRate ?? FrameRate(Time.flicksPerSecond, max(1, frame.flicks))
         let delay = media?.pictureDelay ?? .zero
-        let physical = max(.zero, requested + delay - min(Time(seconds: 0.001), frame))
+        let physical = max(.zero, RenderedHold.shownTime(requested + delay, projectFrame: frame))
         return displayedSource(Time.frames(physical.frameIndex(at: rate), at: rate) - delay, media: media, frame: frame)
     }
 

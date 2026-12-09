@@ -140,6 +140,31 @@ enum RenderPlanner {
         return snapped.isEmpty ? range : snapped
     }
 
+    /// The movie timescale exports are written in (`AVAssetWriter.movieTimeScale`),
+    /// 600ths of a second, which is AVFoundation's own default.
+    static let fileTimescale: Int64 = 600
+
+    /// Where the frames of a render that runs to `duration` end, as the
+    /// exported file keeps them: frames starting before this are in it.
+    ///
+    /// Where the frames an export keeps end. Its file keeps time in 600ths
+    /// of a second (`fileTimescale`), its end and each frame's start
+    /// rounded to the nearest: a frame is in it if its start rounds to
+    /// before the end, so starts up to half a 600th before the rounded end.
+    /// A last frame starting 0.7 ms past 1.04 s at 25 fps isn't in it (the
+    /// end rounds back to 1.04 s); one 1 ms past is (it rounds up to
+    /// 1.0417 s). At 29.97 fps a frame's start rounds too: frame 30 (1.001
+    /// s) rounds to 1.0017 s, so a timeline ending at 1.0017 s doesn't keep
+    /// it. Stills, the check's scan, the privacy check and the test of them
+    /// all count frames starting before this, so they read the frames the
+    /// file has. Nothing is cut from the render: clips and sound play on to
+    /// `duration`.
+    static func framesEnd(of duration: Time) -> Time {
+        let tick = Time.flicksPerSecond / fileTimescale
+        let rounded = (duration.flicks + tick / 2).floorDivided(by: tick) * tick
+        return min(duration, Time(flicks: rounded - tick / 2))
+    }
+
     static func plan(_ project: Project, format: String?, assets: RenderAssets?) -> RenderPlan {
         var warnings = Warnings()
         // The end moves onto its frame as the clips' ends do (`onFrames`),
@@ -227,6 +252,13 @@ enum RenderPlanner {
                 if let next = cutTo[clip.id], next > visible.start, next < visible.end {
                     visible = TimeRange(start: visible.start, end: next)
                 }
+                // Nothing before the timeline's start is drawn, and a
+                // composition track can't hold anything there. A transition
+                // longer than twice the clip before it (one trimmed after
+                // the transition went on) plays its incoming clip from
+                // before 0, and placed from there that clip went missing,
+                // so a dissolve at the start faded from black.
+                visible = TimeRange(start: max(visible.start, .zero), end: visible.end)
                 // What it plays before its start, after moving onto frames.
                 let head = clip.start - visible.start
                 planned[trackIndex].append(PlannedClip(clip: clip, trackIndex: trackIndex, visible: visible))
@@ -256,11 +288,23 @@ enum RenderPlanner {
                 if let cutout = clip.video?.cutout, cutout.enabled {
                     // While a long take is matted, a clip is cut out as soon
                     // as the stretch it plays is (`MatteSpans`).
-                    let played = ZoomUpscaling.sourceRange(of: picture)
+                    var matte = picture
+                    matte.role = .matte
+                    matte.alpha = false
+                    // A stretch made before the matte job took holds in
+                    // (`MatteSpans.span`) can miss a held frame from
+                    // outside what the clip plays. It still mattes the clip:
+                    // its holds show the matte of the frame playing under
+                    // them, rather than the whole clip going uncut until the
+                    // file's matte is done.
+                    if !matte.holds.isEmpty, assets?.matteURL(for: item, cutout: cutout, covering: ZoomUpscaling.sourceRange(of: matte)) == nil {
+                        var bare = matte
+                        bare.holds = []
+                        let plays = ZoomUpscaling.sourceRange(of: bare)
+                        if assets?.matteURL(for: item, cutout: cutout, covering: plays) != nil { matte = bare }
+                    }
+                    let played = ZoomUpscaling.sourceRange(of: matte)
                     if assets?.matteURL(for: item, cutout: cutout, covering: played) != nil {
-                        var matte = picture
-                        matte.role = .matte
-                        matte.alpha = false
                         videoSegments.append(matte)
                         if assets?.matteIsStandIn(for: item, cutout: cutout, covering: played) == true {
                             warnings.add("The cutout matte for \(item.path) is still being remade with the clean plate; this uses the one before it.")
@@ -344,6 +388,8 @@ enum RenderPlanner {
                 if !clip.freezeFrame {
                     head = min(head, Time(seconds: max(0, clip.sourceStart.seconds) / clip.speed))
                 }
+                // Not before the timeline starts, as pictures (above).
+                head = min(head, clip.start)
                 let timeline = TimeRange(start: clip.start - head, end: clip.end + tail)
                 let headWindow = trackWindows.first { $0.transition.toClipID == clip.id }?.window
                 let tailWindow = trackWindows.first { $0.transition.fromClipID == clip.id }?.window
@@ -570,7 +616,7 @@ extension Effect {
     }
 }
 
-private extension Int64 {
+extension Int64 {
     /// Division rounding towards minus infinity.
     func floorDivided(by divisor: Int64) -> Int64 {
         let q = self / divisor

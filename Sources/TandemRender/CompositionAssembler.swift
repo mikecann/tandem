@@ -166,6 +166,9 @@ enum CompositionAssembler {
         let clips = Dictionary(project.videoTracks.flatMap(\.clips).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let frameDuration = project.settings.frameRate.frameDuration
 
+        // Where each zoomed file's own picture starts (`ZoomUpscaling.copy`).
+        let pictureStarts = context.upscalesZooms ? await ZoomUpscaling.pictureStarts(context, plan: plan) : [:]
+
         // Which file each segment reads.
         func url(for segment: PlannedSegment) -> URL? {
             guard let item = media[segment.mediaID] else { return nil }
@@ -176,7 +179,7 @@ enum CompositionAssembler {
                 if item.undecodableCodec != nil { return context.assets?.convertedURL(for: item) }
                 // Twice the size, it fits the canvas like the original (the
                 // compositor scales by the frame's own size), sharper.
-                if let clip = clips[segment.clipID], let copy = ZoomUpscaling.copy(for: segment, clip: clip, item: item, context: context) { return copy }
+                if let clip = clips[segment.clipID], let copy = ZoomUpscaling.copy(for: segment, clip: clip, item: item, context: context, pictureStart: pictureStarts[item.id] ?? .zero) { return copy }
                 return context.folder.url(for: item)
             case .matte:
                 let cutout = clips[segment.clipID]?.video?.cutout ?? Cutout()
@@ -222,6 +225,8 @@ enum CompositionAssembler {
         var matteSources: [String: SourceTrack] = [:]
         var pictureRecovery: [String: TimeRange] = [:]
         var matteRecovery: [String: TimeRange] = [:]
+        // Clips whose matte segment left their holds out (`SceneClip.matteFollowsHolds`).
+        var matteUnheld: Set<String> = []
         for segment in plan.videoSegments.sorted(by: { $0.timeline.start < $1.timeline.start }) {
             guard let u = url(for: segment), let source = sources[u] else { continue }
             guard let assetTrack = source.video else {
@@ -266,6 +271,7 @@ enum CompositionAssembler {
                     matteTransforms[segment.clipID] = source.preferredTransform
                     matteSources[segment.clipID] = direct
                     matteRecovery[segment.clipID] = bad?.timeline
+                    if segment.holds.isEmpty { matteUnheld.insert(segment.clipID) }
                 }
             } catch {
                 warnings.add("Couldn't place \(u.lastPathComponent) for clip \(segment.clipID): \(error)")
@@ -393,6 +399,7 @@ enum CompositionAssembler {
         for (id, source) in matteSources { sceneClips[id]?.matte = source }
         for (id, range) in pictureRecovery { sceneClips[id]?.pictureRecovery = range }
         for (id, range) in matteRecovery { sceneClips[id]?.matteRecovery = range }
+        for id in matteUnheld { sceneClips[id]?.matteFollowsHolds = false }
         let canvas = context.renderSize
         let scene = RenderScene(
             canvas: canvas, frameDuration: frameDuration, format: context.format,
@@ -521,36 +528,16 @@ enum CompositionAssembler {
             return TimeRange(start: min(max(requested, first), last - still), duration: still)
         }
 
-        // Frames held over a flash (`Clip.holds`): the stretches either side
-        // play as they would, and each held one uses a short slice inside
-        // its actual sample. A whole output frame, or even a millisecond,
-        // can contain several samples of a faster file.
-        if !segment.freeze, !segment.holds.isEmpty {
-            var cursor = start
-            func play(to time: Time) throws {
-                guard time > cursor else { return }
-                var part = segment
-                part.holds = []
-                part.timeline = TimeRange(start: cursor, end: time)
-                part.sourceStart = segment.sourceStart + (cursor - start).scaled(by: segment.speed > 0 ? segment.speed : 1)
-                try insert(part, into: track, from: source, available: available, end: &trackEnd, holdLastFrame: holdLastFrame, frameDuration: frameDuration, timing: timing)
-                cursor = time
-            }
-            for hold in segment.holds.sorted(by: { $0.timeline.start < $1.timeline.start }) {
-                guard let held = hold.timeline.intersection(TimeRange(start: cursor, end: end)), !held.isEmpty else { continue }
-                try play(to: held.start)
-                // Keep the existing pre-flash request, but constrain the
-                // slice to that sample so no neighbouring frame can play.
-                let sample = heldSample(at: hold.frame - still)
-                try track.insertTimeRange(sample.cmTimeRange, of: source, at: held.start.cmTime)
-                track.scaleTimeRange(TimeRange(start: held.start, duration: sample.duration).cmTimeRange, toDuration: held.duration.cmTime)
-                trackEnd = held.end
-                cursor = held.end
-            }
-            try play(to: end)
-            return
-        }
-
+        // Frames held over a flash (`Clip.holds`) aren't on the track: it
+        // plays straight through them, and the compositor draws the held
+        // frame itself (`FrameComposer.frame`), as it does a freeze. Each
+        // used to be a millisecond of one sample stretched over the hold,
+        // and after it readers and the player kept handing over that stale
+        // sample, or one a few frames behind, for frames after the hold
+        // ended: on an 8-bit HLG file an export showed the file's frame 44
+        // where a still showed 47, and the player held a 2x clip's held
+        // frame a frame longer than the export. Played straight through,
+        // nothing on the track jumps, so there's nothing to catch up on.
         if segment.freeze {
             let sample = holdLastFrame ? heldSample(at: segment.sourceStart)
                 : TimeRange(start: min(max(segment.sourceStart, first), last - frame), duration: frame)
