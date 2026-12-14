@@ -168,4 +168,86 @@ final class RVMMatteTests: XCTestCase {
         XCTAssertEqual(Array(row[41..<51]), Array(repeating: 255, count: 10), "a finger loses a pixel each side, no more")
         XCTAssertEqual(row[40], 0)
     }
+
+    func makeCustomPackage(in folder: URL, weightBytes: Data = Data("studio-weights-v1".utf8)) throws -> URL {
+        let package = folder.appendingPathComponent("custom.mlpackage", isDirectory: true)
+        let weightsDir = package.appendingPathComponent("Data/com.apple.CoreML/weights", isDirectory: true)
+        try FileManager.default.createDirectory(at: weightsDir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: package.appendingPathComponent("Manifest.json"))
+        try weightBytes.write(to: weightsDir.appendingPathComponent("weight.bin"))
+        return package
+    }
+
+    func testACustomModelPackageInTheStoreFolderIsUsedWithoutDownloading() async throws {
+        let stockWeights = Data("stock-weights".utf8)
+        let downloads = Counter()
+        let store = store(for: stockWeights, downloads: downloads)
+        XCTAssertFalse(store.hasCustomModel)
+        XCTAssertNil(store.customModelID())
+
+        let package = try makeCustomPackage(in: store.folder)
+        XCTAssertTrue(store.hasCustomModel)
+        let id1 = try XCTUnwrap(store.customModelID())
+        XCTAssertEqual(id1.count, 16)
+        let stamp1 = store.stamp()
+        XCTAssertTrue(stamp1.hasPrefix("custom-"), stamp1)
+
+        let chosen = try await store.modelFile()
+        XCTAssertEqual(chosen.standardizedFileURL, package.standardizedFileURL)
+        XCTAssertEqual(downloads.value, 0, "custom model is used directly without downloading stock weights")
+
+        // Replacing the weights inside the package changes both the cache ID and the fallback stamp.
+        let weightFile = package.appendingPathComponent("Data/com.apple.CoreML/weights/weight.bin")
+        try Data("studio-weights-v2-longer".utf8).write(to: weightFile)
+        let id2 = try XCTUnwrap(store.customModelID())
+        XCTAssertNotEqual(id2, id1)
+        XCTAssertNotEqual(store.stamp(), stamp1)
+
+        // Removing the custom package falls back cleanly to stock RVM.
+        try FileManager.default.removeItem(at: package)
+        XCTAssertFalse(store.hasCustomModel)
+        XCTAssertNil(store.customModelID())
+        let stock = try await store.modelFile()
+        XCTAssertEqual(stock, store.folder.appendingPathComponent(store.fileName))
+        XCTAssertEqual(downloads.value, 1)
+    }
+
+    func testACustomSingleFileModelIsUsedAndPackageTakesPrecedence() async throws {
+        let downloads = Counter()
+        let store = store(for: Data("stock".utf8), downloads: downloads)
+        try FileManager.default.createDirectory(at: store.folder, withIntermediateDirectories: true)
+        let single = store.folder.appendingPathComponent("custom.mlmodel")
+        try Data("single-custom-weights".utf8).write(to: single)
+        XCTAssertTrue(store.hasCustomModel)
+        let singleID = try XCTUnwrap(store.customModelID())
+        let chosen1 = try await store.modelFile()
+        XCTAssertEqual(chosen1.standardizedFileURL, single.standardizedFileURL)
+        XCTAssertEqual(downloads.value, 0)
+
+        let package = try makeCustomPackage(in: store.folder)
+        let chosen2 = try await store.modelFile()
+        XCTAssertEqual(chosen2.standardizedFileURL, package.standardizedFileURL)
+        XCTAssertNotEqual(store.customModelID(), singleID)
+    }
+
+    func testACustomModelHasItsOwnCacheKeyAndSkipsTheCleanPlate() throws {
+        let stock = AnalysisSettings()
+        var custom = stock
+        custom.rvmCustomModel = "0123456789abcdef"
+        XCTAssertNotEqual(custom.canonical(for: .matte), stock.canonical(for: .matte))
+        XCTAssertTrue(custom.canonical(for: .matte).contains("\"custom\":\"0123456789abcdef\""), custom.canonical(for: .matte))
+        var otherCustom = custom
+        otherCustom.rvmCustomModel = "fedcba9876543210"
+        XCTAssertNotEqual(otherCustom.canonical(for: .matte), custom.canonical(for: .matte))
+        var customNoPlate = custom
+        customNoPlate.matteCleanPlate = false
+        XCTAssertEqual(customNoPlate.canonical(for: .matte), custom.canonical(for: .matte), "custom models always skip the clean plate")
+        XCTAssertEqual(AnalysisKind.allCases.filter { custom.canonical(for: $0) != stock.canonical(for: $0) }, [.matte])
+
+        let store = store(for: Data("stock".utf8))
+        XCTAssertTrue(RVMMatte.usesCleanPlate(settings: AnalysisSettings(matteCleanPlate: true), store: store))
+        XCTAssertFalse(RVMMatte.usesCleanPlate(settings: AnalysisSettings(matteCleanPlate: false), store: store))
+        _ = try makeCustomPackage(in: store.folder)
+        XCTAssertFalse(RVMMatte.usesCleanPlate(settings: AnalysisSettings(matteCleanPlate: true), store: store))
+    }
 }

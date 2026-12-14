@@ -601,6 +601,19 @@ Notes on each:
   background, as version 2 did; the old matte serves until the new one is
   done.
 
+  A local fine-tuned RVM model placed at
+  `~/Library/Application Support/Tandem/Models/rvm/custom.mlpackage` (or
+  `custom.mlmodel`) overrides the downloaded stock weights without bundling
+  anything in the app. Because a studio-tuned model already learns the
+  room (fixing stock RVM's cap bulge and desk glow without `CleanPlate`'s
+  forearm and finger cutouts), Tandem skips `CleanPlate` when a custom
+  model is active and adds a short content hash of the model (`"custom"`)
+  to the matte cache key. Installing, updating or removing the custom model
+  rebuilds mattes cleanly while serving the stock RVM matte as a stand-in
+  until the new matte (or a clip's stretch) lands. On Mike's unseen 19 Nov
+  take, his BiRefNet-distilled studio RVM ran at 98.6 fps on the M5 GPU
+  with 33% less still-pixel flicker than stock RVM and no arm or hand holes.
+
   If the model can't be downloaded or loaded, the job makes the version 2
   Vision matte instead and says so: its status keeps "Made with Vision: RVM
   unavailable (why)" after it finishes, and `fallback.json` in the entry

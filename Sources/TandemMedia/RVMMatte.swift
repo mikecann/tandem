@@ -72,10 +72,19 @@ enum RVMMatte {
         return CGRect(x: (inputWidth - fittedWidth) / 2, y: (inputHeight - fittedHeight) / 2, width: fittedWidth, height: fittedHeight)
     }
 
+    /// CleanPlate fixes stock RVM's light-wall bulge around Mike's cap logo,
+    /// at the cost of eating light skin against the wooden desk. A local
+    /// fine-tuned model (`store.hasCustomModel`) has already learned the room
+    /// and runs faster and cleaner without it.
+    static func usesCleanPlate(settings: AnalysisSettings, store: RVMModelStore) -> Bool {
+        settings.matteCleanPlate && !store.hasCustomModel
+    }
+
     /// Makes `matte.mov` like `MatteJob`, frame by frame in order (the
     /// recurrent state needs them in order, so there is one worker).
     static func run(source: URL, settings: AnalysisSettings, into folder: URL, context: JobContext, timeRange: CMTimeRange?, store: RVMModelStore) async throws {
-        context.progress(0, message: "Loading RVM")
+        let usingCustom = store.hasCustomModel
+        context.progress(0, message: usingCustom ? "Loading custom RVM" : "Loading RVM")
         let loaded: (model: MLModel, compiled: URL)
         do {
             loaded = try await store.loadModel()
@@ -95,7 +104,7 @@ enum RVMMatte {
         // for a matte of one stretch (`MatteSpans`): ten seconds of someone
         // sitting still never show the wall behind them, and the stretch
         // then cuts out the same as the whole file's matte will.
-        if settings.matteCleanPlate {
+        if usesCleanPlate(settings: settings, store: store) {
             switch try await runner.makePlate(source: source, timeRange: reader.trackRange, context: context) {
             case .success(let plate): runner.plate = plate
             case .failure(let refusal): context.note("No clean plate: \(refusal)")
@@ -108,7 +117,8 @@ enum RVMMatte {
         do {
             while true {
                 let more = try await Blocking.run(qos: context.qos) { try runner.step(frames: 15, from: frames, into: writer) }
-                var message = "Frame \(runner.done) of \(reader.frameCount) (RVM)"
+                let label = usingCustom ? "custom RVM" : "RVM"
+                var message = "Frame \(runner.done) of \(reader.frameCount) (\(label))"
                 if runner.failures > 0 { message += ", \(runner.failures) held from the frame before" }
                 context.progress(Double(runner.done) / Double(max(1, reader.frameCount)), message: message)
                 if !more { break }
@@ -151,10 +161,15 @@ struct MatteFallback: Codable, Equatable {
     }
 }
 
-/// Where the RVM model lives and how it gets there: downloaded on first use
-/// (or when the file there doesn't match its checksum), checked, then
-/// compiled for this Mac for each job.
+/// Where the RVM model lives and how it gets there: a local fine-tuned model
+/// (`custom.mlpackage` or `custom.mlmodel`) in the same folder takes
+/// precedence; otherwise the official release is downloaded on first use (or
+/// when the file there doesn't match its checksum), checked, then compiled for
+/// this Mac for each job.
 struct RVMModelStore: Sendable {
+    /// Local fine-tuned Core ML override names checked in order inside `folder`.
+    static let customNames = ["custom.mlpackage", "custom.mlmodel"]
+
     var folder: URL
     var fileName: String
     var remote: URL
@@ -162,6 +177,9 @@ struct RVMModelStore: Sendable {
     /// Downloads `remote` to a temporary file the store may delete. Tests
     /// swap in a copy so they never touch the network.
     var fetch: @Sendable (URL) async throws -> URL
+    /// Whether `custom.mlpackage` / `custom.mlmodel` in `folder` overrides the
+    /// downloaded stock model. Off only in tests comparing stock RVM directly.
+    var allowCustomModel: Bool = true
 
     static let standard = RVMModelStore(
         folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -176,9 +194,36 @@ struct RVMModelStore: Sendable {
         }
     )
 
+    /// The local custom RVM model package or file in `folder`, if present.
+    func customModelURL() -> URL? {
+        guard allowCustomModel else { return nil }
+        for name in Self.customNames {
+            let candidate = folder.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate.resolvingSymlinksInPath()
+            }
+        }
+        return nil
+    }
+
+    var hasCustomModel: Bool { customModelURL() != nil }
+
+    /// Short content hash (16 hex characters) of the active custom RVM model,
+    /// or nil when using stock RVM. Memoized by file sizes and dates so cache
+    /// lookups stay fast.
+    func customModelID() -> String? {
+        guard let custom = customModelURL() else { return nil }
+        let resolved = custom.resolvingSymlinksInPath()
+        guard let stamp = Self.entryStamp(of: resolved) else { return nil }
+        return Self.customIDCache.id(for: resolved, stamp: stamp)
+    }
+
     /// The model file's size and date, or "absent": cheap enough to check on
     /// every lookup, unlike its checksum.
     func stamp() -> String {
+        if let custom = customModelURL(), let stamp = Self.entryStamp(of: custom.resolvingSymlinksInPath()) {
+            return "custom-\(stamp)"
+        }
         let file = folder.appendingPathComponent(fileName)
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
               let size = attributes[.size] as? Int, let date = attributes[.modificationDate] as? Date else { return "absent" }
@@ -201,8 +246,10 @@ struct RVMModelStore: Sendable {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The model file, fetched first if it's missing or damaged.
+    /// The model file, preferring a local custom override or fetching the
+    /// official release if it's missing or damaged.
     func modelFile() async throws -> URL {
+        if let custom = customModelURL() { return custom }
         let target = folder.appendingPathComponent(fileName)
         if (try? Self.checksum(of: target)) == sha256 { return target }
         let downloaded = try await fetch(remote)
@@ -222,6 +269,75 @@ struct RVMModelStore: Sendable {
         }
         return target
     }
+
+    /// Regular files under `url` (or `url` itself when it's a file), sorted by
+    /// relative path so `.mlpackage` directories hash and stamp reliably.
+    private static func regularFiles(at url: URL) -> [(relative: String, url: URL)] {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return [] }
+        if !isDirectory.boolValue { return [(url.lastPathComponent, url)] }
+        guard let enumerator = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        let rootPath = url.standardizedFileURL.path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        var files: [(String, URL)] = []
+        for case let file as URL in enumerator {
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            let full = file.standardizedFileURL.path
+            let relative = full.hasPrefix(prefix) ? String(full.dropFirst(prefix.count)) : file.lastPathComponent
+            files.append((relative, file))
+        }
+        return files.sorted { $0.0 < $1.0 }
+    }
+
+    /// Cheap stat signature of a custom `.mlpackage` or `.mlmodel`.
+    private static func entryStamp(of url: URL) -> String? {
+        let files = regularFiles(at: url)
+        if files.isEmpty {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let date = attributes[.modificationDate] as? Date else { return nil }
+            return "empty-\(date.timeIntervalSince1970)"
+        }
+        let parts = files.compactMap { entry -> String? in
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: entry.url.path),
+                  let size = attributes[.size] as? Int,
+                  let date = attributes[.modificationDate] as? Date else { return nil }
+            let inode = attributes[.systemFileNumber] as? Int ?? 0
+            return "\(entry.relative):\(inode):\(size):\(date.timeIntervalSince1970)"
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "|")
+    }
+
+    /// First 16 hex chars of SHA-256 over all regular files in a custom model.
+    private static func contentID(of url: URL) -> String? {
+        var hasher = SHA256()
+        for entry in regularFiles(at: url) {
+            hasher.update(data: Data(entry.relative.utf8))
+            hasher.update(data: Data([0]))
+            guard let data = try? Data(contentsOf: entry.url, options: .mappedIfSafe) else { return nil }
+            hasher.update(data: data)
+        }
+        let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return String(hex.prefix(16))
+    }
+
+    private final class CustomIDCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: (stamp: String, id: String)] = [:]
+
+        func id(for url: URL, stamp: String) -> String? {
+            let key = url.path
+            if let hit = lock.withLock({ entries[key] }), hit.stamp == stamp { return hit.id }
+            guard let computed = RVMModelStore.contentID(of: url) else { return nil }
+            lock.withLock { entries[key] = (stamp, computed) }
+            return computed
+        }
+    }
+
+    private static let customIDCache = CustomIDCache()
 
     /// The model compiled for this Mac (about a second) and loaded for the
     /// GPU, the fastest here: 18 ms a frame against 30 on the Neural Engine.

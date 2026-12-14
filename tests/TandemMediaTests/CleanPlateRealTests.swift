@@ -24,7 +24,9 @@ final class CleanPlateRealTests: XCTestCase {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let context = JobContext(id: "clean-plate-\(name)", kind: .matte, qos: .utility, scheduler: nil)
             let start = Date()
-            try await MatteJob.run(source: source, settings: AnalysisSettings(matteCleanPlate: plate), into: folder, context: context)
+            var tuning = MatteJob.Tuning()
+            tuning.rvmStore.allowCustomModel = false
+            try await MatteJob.run(source: source, settings: AnalysisSettings(matteCleanPlate: plate), into: folder, context: context, tuning: tuning)
             report.append(String(format: "%@: %.1f s, notes: %@", name, Date().timeIntervalSince(start), context.lastNote ?? "none (plate made, or off)"))
             // RVM ran (no Vision fallback note), and with the plate on, it
             // made one (no "No clean plate" note).
