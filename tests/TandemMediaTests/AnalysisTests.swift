@@ -406,6 +406,111 @@ final class AnalysisTests: TempFolderTestCase {
         XCTAssertNil(analysis.matteURL(for: camera), "with the plate off it's a different key, and no stand-in")
     }
 
+    /// Installing a local custom RVM model (such as Mike's studio fine-tune)
+    /// switches to a new matte cache key and serves the stock RVM matte as a
+    /// stand-in until the custom matte (or a clip's stretch) is ready.
+    func testStockRVMMatteServesAsStandInUntilCustomModelMatteIsMade() async throws {
+        try await SyntheticMedia.writeMovie(to: file("source/take-camera.mov"), .init(width: 320, height: 180, duration: 8, audio: nil))
+        let camera = try await item("source/take-camera.mov")
+        let analysis = analysis()
+        let fingerprint = try XCTUnwrap(analysis.fingerprint(for: camera))
+
+        func commit(span: UpscaleSpan? = nil, settings: AnalysisSettings) throws -> URL {
+            let canonical = span.map { analysis.matteSpanCanonical(camera, settings: settings, span: $0) } ?? settings.canonical(for: .matte, item: camera)
+            let key = AnalysisCache.key(fingerprint: fingerprint, kind: .matte, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: canonical)
+            let pending = try analysis.cache.begin(kind: .matte, key: key)
+            try Data([1]).write(to: pending.folder.appendingPathComponent(MatteJob.file))
+            return try analysis.cache.commit(pending, fingerprint: fingerprint, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: canonical, source: camera.path)
+        }
+
+        // Start with a cached stock RVM v3 matte.
+        let stock = try commit(settings: analysis.settings)
+        XCTAssertEqual(analysis.state(.matte, for: camera), .ready)
+        XCTAssertEqual(analysis.matteURL(for: camera), stock.appendingPathComponent(MatteJob.file))
+        XCTAssertFalse(analysis.matteIsStandIn(for: camera))
+
+        // Drop a custom.mlpackage into the RVM model store.
+        let package = analysis.rvmStore.folder.appendingPathComponent("custom.mlpackage", isDirectory: true)
+        let weightsDir = package.appendingPathComponent("Data/com.apple.CoreML/weights", isDirectory: true)
+        try FileManager.default.createDirectory(at: weightsDir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: package.appendingPathComponent("Manifest.json"))
+        let weightFile = weightsDir.appendingPathComponent("weight.bin")
+        try Data("studio-v1".utf8).write(to: weightFile)
+
+        XCTAssertEqual(analysis.state(.matte, for: camera), .missing, "custom model needs its own matte")
+        XCTAssertEqual(analysis.matteURL(for: camera), stock.appendingPathComponent(MatteJob.file), "stock RVM serves as stand-in meanwhile")
+        XCTAssertTrue(analysis.matteIsStandIn(for: camera))
+
+        let played = TimeRange(start: Time(seconds: 2), end: Time(seconds: 4))
+        XCTAssertEqual(analysis.matteURL(for: camera, mode: nil, covering: played), stock.appendingPathComponent(MatteJob.file))
+        XCTAssertTrue(analysis.matteIsStandIn(for: camera, mode: nil, covering: played))
+
+        // A stretch matte made with the custom model takes over for that clip ahead of the stand-in.
+        var customSettings = analysis.settings
+        customSettings.rvmCustomModel = try XCTUnwrap(analysis.rvmStore.customModelID())
+        let stretch = try commit(span: UpscaleSpan(start: 1, end: 5), settings: customSettings)
+        XCTAssertEqual(analysis.matteURL(for: camera, mode: nil, covering: played), stretch.appendingPathComponent(MatteJob.file))
+        XCTAssertFalse(analysis.matteIsStandIn(for: camera, mode: nil, covering: played))
+        XCTAssertTrue(analysis.matteIsStandIn(for: camera), "whole file still uses stand-in until finished")
+
+        // Once the whole custom matte lands, it serves everywhere.
+        let whole = try commit(settings: customSettings)
+        XCTAssertEqual(analysis.state(.matte, for: camera), .ready)
+        XCTAssertEqual(analysis.matteURL(for: camera), whole.appendingPathComponent(MatteJob.file))
+        XCTAssertFalse(analysis.matteIsStandIn(for: camera))
+
+        // Updating the custom weights changes the cache key and triggers a rebuild, falling back to stock stand-in.
+        try Data("studio-v2-updated".utf8).write(to: weightFile)
+        XCTAssertEqual(analysis.state(.matte, for: camera), .missing)
+        XCTAssertEqual(analysis.matteURL(for: camera), stock.appendingPathComponent(MatteJob.file))
+        XCTAssertTrue(analysis.matteIsStandIn(for: camera))
+
+        // Removing the custom model reverts cleanly to the cached stock matte.
+        try FileManager.default.removeItem(at: package)
+        XCTAssertEqual(analysis.state(.matte, for: camera), .ready)
+        XCTAssertEqual(analysis.matteURL(for: camera), stock.appendingPathComponent(MatteJob.file))
+        XCTAssertFalse(analysis.matteIsStandIn(for: camera))
+    }
+
+    /// A matte job queued for stock RVM must not run or commit under the stock
+    /// cache key if a custom RVM model is installed before it starts.
+    func testMatteJobRefusesToCommitWhenCustomModelChangesAfterQueueing() async throws {
+        try await SyntheticMedia.writeMovie(to: file("source/take-camera.mov"), .init(width: 320, height: 180, duration: 0.5))
+        let camera = try await item("source/take-camera.mov")
+        let analysis = analysis()
+        let fingerprint = try XCTUnwrap(analysis.fingerprint(for: camera))
+        let stockSettings = analysis.settings
+        let stockKey = try XCTUnwrap(analysis.cacheKey(.matte, for: camera, settings: stockSettings))
+
+        // Install a custom model after the stock key was computed.
+        let package = analysis.rvmStore.folder.appendingPathComponent("custom.mlpackage", isDirectory: true)
+        let weightsDir = package.appendingPathComponent("Data/com.apple.CoreML/weights", isDirectory: true)
+        try FileManager.default.createDirectory(at: weightsDir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: package.appendingPathComponent("Manifest.json"))
+        try Data("studio-v1".utf8).write(to: weightsDir.appendingPathComponent("weight.bin"))
+
+        let context = JobContext(id: "stale-stock", kind: .matte, qos: .utility, scheduler: nil)
+        do {
+            try await MediaAnalysis.make(
+                .matte,
+                item: camera,
+                source: file("source/take-camera.mov"),
+                input: file("source/take-camera.mov"),
+                fingerprint: fingerprint,
+                key: stockKey,
+                settings: stockSettings,
+                cache: analysis.cache,
+                rvmStore: analysis.rvmStore,
+                ffmpeg: nil,
+                context: context
+            )
+            XCTFail("stock-keyed job must abort when a custom model was installed after queueing")
+        } catch MediaError.fileChanged {
+            // Expected: aborted without poisoning the stock cache key.
+        }
+        XCTAssertFalse(analysis.cache.contains(kind: .matte, key: stockKey))
+    }
+
     func testTheMatteFallsBackToVisionSayingSoAndRebuildsOnceWhenRVMArrives() async throws {
         try await SyntheticMedia.writeMovie(to: file("source/take-camera.mov"), .init(width: 320, height: 180, duration: 0.5))
         let camera = try await item("source/take-camera.mov")
@@ -546,7 +651,8 @@ final class AnalysisTests: TempFolderTestCase {
 
     func testRVMMattesATakeWhenItsModelIsHere() async throws {
         let model = RVMModelStore.standard.folder.appendingPathComponent(RVMModelStore.standard.fileName)
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: model.path), "the RVM model isn't on this Mac (tests never download it)")
+        let hasModel = RVMModelStore.standard.hasCustomModel || FileManager.default.fileExists(atPath: model.path)
+        try XCTSkipUnless(hasModel, "the RVM model isn't on this Mac (tests never download it)")
         try await SyntheticMedia.writeMovie(to: file("source/take-camera.mov"), .init(width: 320, height: 180, duration: 0.5))
         let camera = try await item("source/take-camera.mov")
         let analysis = analysis()

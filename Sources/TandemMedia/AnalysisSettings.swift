@@ -64,6 +64,10 @@ public struct AnalysisSettings: Codable, Equatable, Sendable {
     /// Names an older RVM matte's key (`RVMMatte.version` otherwise), so one
     /// made before a version change can serve until the new one is built.
     var matteVersion: Int?
+    /// Short content hash of a local custom RVM model (`RVMModelStore.customModelID()`),
+    /// attached by `MediaAnalysis` so installing, replacing or removing one keys
+    /// RVM mattes apart cleanly.
+    var rvmCustomModel: String?
     public var voiceModel: VoiceIsolationModel
 
     public init(
@@ -142,9 +146,13 @@ public struct AnalysisSettings: Codable, Equatable, Sendable {
             // RVM keeps what the person holds either way, so both cutout
             // modes share one matte; its own version rebuilds only RVM mattes.
             var rvm = ["box": "\(matteMaxWidth)x\(matteMaxHeight)", "model": matteModel.rawValue, "rvm": "\(matteVersion ?? RVMMatte.version)"]
-            // The default has no key of its own, so the plate's mattes are
-            // the ones version 3 names.
-            if !matteCleanPlate { rvm["plate"] = "off" }
+            if let custom = rvmCustomModel {
+                rvm["custom"] = custom
+            } else if !matteCleanPlate {
+                // The default has no key of its own, so the plate's mattes are
+                // the ones version 3 names.
+                rvm["plate"] = "off"
+            }
             values = rvm
         case .matte:
             var matte = ["box": "\(matteMaxWidth)x\(matteMaxHeight)", "mode": matteMode.rawValue, "quality": matteQuality.rawValue, "smoothing": matteSmoothing.rawValue]

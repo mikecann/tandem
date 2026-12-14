@@ -180,16 +180,32 @@ public final class MediaAnalysis: @unchecked Sendable {
     }
 
     /// The matte for these settings, or while it's being made after an RVM
-    /// version change, the one the version before made. Version 3 (the
-    /// clean plate) rebuilds every RVM matte, an hour or more for a long
-    /// take, and without this the corner showed the whole camera frame,
-    /// wall and all, until it was done.
+    /// version change (or installing a local custom RVM model), the previous
+    /// RVM matte. Without this the corner showed the whole camera frame,
+    /// wall and all, until the rebuild finished.
     private func matte(for item: MediaItem, settings: AnalysisSettings) -> URL? {
-        if let folder = entryFolder(.matte, for: item, settings: settings) {
+        let resolved = resolvedSettings(for: .matte, settings: settings)
+        if let folder = entryFolder(.matte, for: item, settings: resolved) {
             return folder.appendingPathComponent(MatteJob.file)
         }
-        guard settings.matteModel == .robustVideoMatting, settings.matteCleanPlate, RVMMatte.version > 2 else { return nil }
-        var previous = settings
+        guard resolved.matteModel == .robustVideoMatting else { return nil }
+        if resolved.rvmCustomModel != nil {
+            var stock = resolved
+            stock.rvmCustomModel = nil
+            stock.matteVersion = RVMMatte.version
+            if let folder = entryFolder(.matte, for: item, settings: stock) {
+                return folder.appendingPathComponent(MatteJob.file)
+            }
+            if stock.matteCleanPlate, RVMMatte.version > 2 {
+                stock.matteVersion = RVMMatte.version - 1
+                if let folder = entryFolder(.matte, for: item, settings: stock) {
+                    return folder.appendingPathComponent(MatteJob.file)
+                }
+            }
+            return nil
+        }
+        guard resolved.matteCleanPlate, RVMMatte.version > 2 else { return nil }
+        var previous = resolved
         previous.matteVersion = RVMMatte.version - 1
         return entryFolder(.matte, for: item, settings: previous)?.appendingPathComponent(MatteJob.file)
     }
@@ -233,11 +249,24 @@ public final class MediaAnalysis: @unchecked Sendable {
         }
     }
 
+    /// Attaches the active custom RVM model's content ID to matte settings so
+    /// every cache lookup, job submission and span check agrees on the key.
+    /// Requests naming a specific `matteVersion` (stand-in lookups) stay on
+    /// stock RVM.
+    private func resolvedSettings(for kind: AnalysisKind, settings: AnalysisSettings?) -> AnalysisSettings {
+        var resolved = settings ?? self.settings
+        if kind == .matte, resolved.matteModel == .robustVideoMatting,
+           resolved.matteVersion == nil, resolved.rvmCustomModel == nil {
+            resolved.rvmCustomModel = rvmStore.customModelID()
+        }
+        return resolved
+    }
+
     /// The cache key for one analysis of one item, or nil when the file
     /// can't be read.
     public func cacheKey(_ kind: AnalysisKind, for item: MediaItem, settings: AnalysisSettings? = nil) -> String? {
         guard let fingerprint = fingerprint(for: item) else { return nil }
-        let settings = settings ?? self.settings
+        let settings = resolvedSettings(for: kind, settings: settings)
         return AnalysisCache.key(fingerprint: fingerprint, kind: kind, algorithmVersion: kind.algorithmVersion, settings: settings.canonical(for: kind, item: item))
     }
 
@@ -265,7 +294,7 @@ public final class MediaAnalysis: @unchecked Sendable {
         // A transcript is read aligned to the file's waveform, so asking for
         // one asks for that too (it's quick, and usually made already).
         if kind == .transcript { submit(.waveform, for: item, priority: priority) }
-        let settings = requested ?? self.settings
+        let settings = resolvedSettings(for: kind, settings: requested)
         let canonical = settings.canonical(for: kind, item: item)
         let key = AnalysisCache.key(fingerprint: fingerprint, kind: kind, algorithmVersion: kind.algorithmVersion, settings: canonical)
         guard !cache.contains(kind: kind, key: key) || needsRebuild(kind, key: key, settings: settings) else {
@@ -379,8 +408,9 @@ public final class MediaAnalysis: @unchecked Sendable {
     /// Where one analysis of one item stands.
     public func state(_ kind: AnalysisKind, for item: MediaItem, settings: AnalysisSettings? = nil) -> ResultState {
         guard kind.applies(to: item) else { return .notApplicable }
-        guard let key = cacheKey(kind, for: item, settings: settings) else { return .unreadable }
-        let ready = cache.contains(kind: kind, key: key) && !needsRebuild(kind, key: key, settings: settings ?? self.settings)
+        let resolved = resolvedSettings(for: kind, settings: settings)
+        guard let key = cacheKey(kind, for: item, settings: resolved) else { return .unreadable }
+        let ready = cache.contains(kind: kind, key: key) && !needsRebuild(kind, key: key, settings: resolved)
         if ready { return .ready }
         guard let status = scheduler.status(id: Self.jobID(kind, key: key)) else { return .missing }
         switch status.state {
@@ -433,13 +463,24 @@ public final class MediaAnalysis: @unchecked Sendable {
         guard let expected = Fingerprint(fingerprint), expected.matchesStat(of: source) else {
             throw MediaError.fileChanged(item.path)
         }
+        let checksRVM = kind == .matte && settings.matteModel == .robustVideoMatting
+        if checksRVM && rvmStore.customModelID() != settings.rvmCustomModel {
+            throw MediaError.fileChanged("RVM model")
+        }
+        var jobRVMStore = rvmStore
+        if checksRVM && settings.rvmCustomModel == nil {
+            jobRVMStore.allowCustomModel = false
+        }
         if kind == .converted { cache.removeStaleTemporaryFolders() }
         let pending = try cache.begin(kind: kind, key: key)
         do {
             try await AnalysisJobs.run(kind, source: input, item: item, settings: settings, into: pending.folder, context: context, timeRange: timeRange,
-                                       rvmStore: rvmStore, barkStore: barkStore, ffmpeg: ffmpeg)
+                                       rvmStore: jobRVMStore, barkStore: barkStore, ffmpeg: ffmpeg)
             try context.checkCancellation()
             guard expected.matchesStat(of: source) else { throw MediaError.fileChanged(item.path) }
+            if checksRVM && rvmStore.customModelID() != settings.rvmCustomModel {
+                throw MediaError.fileChanged("RVM model")
+            }
             // Only a fallback matte or transcript due for a rebuild is still there.
             if cache.contains(kind: kind, key: key) { cache.remove(kind: kind, key: key) }
             try cache.commit(pending, fingerprint: fingerprint, algorithmVersion: kind.algorithmVersion, settings: canonical ?? settings.canonical(for: kind, item: item), source: item.path)
@@ -500,13 +541,13 @@ extension MediaAnalysis {
     /// The canonical settings, and so the cache key, of a matte of one
     /// stretch of a file: the whole file's matte settings and the stretch.
     func matteSpanCanonical(_ item: MediaItem, settings: AnalysisSettings, span: UpscaleSpan) -> String {
-        settings.canonical(for: .matte, item: item) + Self.matteSpanMarker + span.canonical
+        resolvedSettings(for: .matte, settings: settings).canonical(for: .matte, item: item) + Self.matteSpanMarker + span.canonical
     }
 
     /// The committed mattes of stretches of `item` made with `settings`.
     private func matteSpans(for item: MediaItem, settings: AnalysisSettings) -> [(key: String, span: UpscaleSpan)] {
         guard let fingerprint = fingerprint(for: item) else { return [] }
-        let prefix = settings.canonical(for: .matte, item: item) + Self.matteSpanMarker
+        let prefix = resolvedSettings(for: .matte, settings: settings).canonical(for: .matte, item: item) + Self.matteSpanMarker
         return cache.manifests(kind: .matte)
             .filter { $0.fingerprint == fingerprint && $0.algorithmVersion == AnalysisKind.matte.algorithmVersion && $0.settings.hasPrefix(prefix) }
             .compactMap { manifest in
@@ -582,7 +623,7 @@ extension MediaAnalysis {
     /// stretch's covering it is made, or the file isn't converted yet.
     @discardableResult
     public func submitMatteSpan(for item: MediaItem, span: UpscaleSpan, priority: JobPriority = .timeline, settings requested: AnalysisSettings? = nil) -> String? {
-        let settings = requested ?? self.settings
+        let settings = resolvedSettings(for: .matte, settings: requested)
         guard AnalysisKind.matte.applies(to: item), let fingerprint = fingerprint(for: item),
               entryFolder(.matte, for: item, settings: settings) == nil,
               matteSpanURL(for: item, settings: settings, covering: span.timeRange, current: true) == nil else { return nil }
@@ -638,7 +679,7 @@ extension MediaAnalysis {
     public func matteState(for item: MediaItem, settings requested: AnalysisSettings? = nil, spans: [UpscaleSpan]) -> ResultState {
         let whole = state(.matte, for: item, settings: requested)
         guard whole != .ready, !spans.isEmpty else { return whole }
-        let settings = requested ?? self.settings
+        let settings = resolvedSettings(for: .matte, settings: requested)
         let missing = spans.filter { matteSpanURL(for: item, settings: settings, covering: $0.timeRange, current: true) == nil }
         if missing.isEmpty { return .ready }
         guard let fingerprint = fingerprint(for: item) else { return whole }
