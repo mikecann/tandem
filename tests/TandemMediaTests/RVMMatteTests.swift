@@ -250,4 +250,15 @@ final class RVMMatteTests: XCTestCase {
         _ = try makeCustomPackage(in: store.folder)
         XCTAssertFalse(RVMMatte.usesCleanPlate(settings: AnalysisSettings(matteCleanPlate: true), store: store))
     }
+
+    func testAnUnreadableCustomPackageStillProducesAConsistentCustomID() throws {
+        let store = store(for: Data("stock".utf8))
+        let package = try makeCustomPackage(in: store.folder)
+        let weightFile = package.appendingPathComponent("Data/com.apple.CoreML/weights/weight.bin")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: weightFile.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: weightFile.path) }
+        XCTAssertTrue(store.hasCustomModel)
+        let id = try XCTUnwrap(store.customModelID(), "unreadable custom package must not silently fall back to stock cache key")
+        XCTAssertEqual(id.count, 16)
+    }
 }

@@ -209,13 +209,13 @@ struct RVMModelStore: Sendable {
     var hasCustomModel: Bool { customModelURL() != nil }
 
     /// Short content hash (16 hex characters) of the active custom RVM model,
-    /// or nil when using stock RVM. Memoized by file sizes and dates so cache
-    /// lookups stay fast.
+    /// or nil when using stock RVM. Always non-nil whenever `hasCustomModel`
+    /// is true (falling back to the stat signature if a file is unreadable),
+    /// and memoized by file inode, size and date so cache lookups stay fast.
     func customModelID() -> String? {
         guard let custom = customModelURL() else { return nil }
-        let resolved = custom.resolvingSymlinksInPath()
-        guard let stamp = Self.entryStamp(of: resolved) else { return nil }
-        return Self.customIDCache.id(for: resolved, stamp: stamp)
+        let stamp = Self.entryStamp(of: custom) ?? "unreadable-\(custom.lastPathComponent)"
+        return Self.customIDCache.id(for: custom, stamp: stamp)
     }
 
     /// The model file's size and date, or "absent": cheap enough to check on
@@ -311,14 +311,21 @@ struct RVMModelStore: Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: "|")
     }
 
-    /// First 16 hex chars of SHA-256 over all regular files in a custom model.
-    private static func contentID(of url: URL) -> String? {
+    /// First 16 hex chars of SHA-256 over the custom model's regular files
+    /// (bounded to the first and last 1 MB per file like `Fingerprint`),
+    /// falling back to hashing `stamp` if a file cannot be read so
+    /// `customModelID()` stays non-nil whenever `hasCustomModel` is true.
+    private static func contentID(of url: URL, stamp: String) -> String {
         var hasher = SHA256()
         for entry in regularFiles(at: url) {
             hasher.update(data: Data(entry.relative.utf8))
             hasher.update(data: Data([0]))
-            guard let data = try? Data(contentsOf: entry.url, options: .mappedIfSafe) else { return nil }
-            hasher.update(data: data)
+            guard let stat = try? FileStat(entry.url),
+                  let fileHash = try? Fingerprint.contentHash(of: entry.url, size: stat.size) else {
+                let fallback = SHA256.hash(data: Data(stamp.utf8)).map { String(format: "%02x", $0) }.joined()
+                return String(fallback.prefix(16))
+            }
+            hasher.update(data: Data("\(stat.size)-\(fileHash)".utf8))
         }
         let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         return String(hex.prefix(16))
@@ -328,10 +335,10 @@ struct RVMModelStore: Sendable {
         private let lock = NSLock()
         private var entries: [String: (stamp: String, id: String)] = [:]
 
-        func id(for url: URL, stamp: String) -> String? {
+        func id(for url: URL, stamp: String) -> String {
             let key = url.path
             if let hit = lock.withLock({ entries[key] }), hit.stamp == stamp { return hit.id }
-            guard let computed = RVMModelStore.contentID(of: url) else { return nil }
+            let computed = RVMModelStore.contentID(of: url, stamp: stamp)
             lock.withLock { entries[key] = (stamp, computed) }
             return computed
         }

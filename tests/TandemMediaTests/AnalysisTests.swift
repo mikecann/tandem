@@ -472,6 +472,45 @@ final class AnalysisTests: TempFolderTestCase {
         XCTAssertFalse(analysis.matteIsStandIn(for: camera))
     }
 
+    /// A matte job queued for stock RVM must not run or commit under the stock
+    /// cache key if a custom RVM model is installed before it starts.
+    func testMatteJobRefusesToCommitWhenCustomModelChangesAfterQueueing() async throws {
+        try await SyntheticMedia.writeMovie(to: file("source/take-camera.mov"), .init(width: 320, height: 180, duration: 0.5))
+        let camera = try await item("source/take-camera.mov")
+        let analysis = analysis()
+        let fingerprint = try XCTUnwrap(analysis.fingerprint(for: camera))
+        let stockSettings = analysis.settings
+        let stockKey = try XCTUnwrap(analysis.cacheKey(.matte, for: camera, settings: stockSettings))
+
+        // Install a custom model after the stock key was computed.
+        let package = analysis.rvmStore.folder.appendingPathComponent("custom.mlpackage", isDirectory: true)
+        let weightsDir = package.appendingPathComponent("Data/com.apple.CoreML/weights", isDirectory: true)
+        try FileManager.default.createDirectory(at: weightsDir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: package.appendingPathComponent("Manifest.json"))
+        try Data("studio-v1".utf8).write(to: weightsDir.appendingPathComponent("weight.bin"))
+
+        let context = JobContext(id: "stale-stock", kind: .matte, qos: .utility, scheduler: nil)
+        do {
+            try await MediaAnalysis.make(
+                .matte,
+                item: camera,
+                source: file("source/take-camera.mov"),
+                input: file("source/take-camera.mov"),
+                fingerprint: fingerprint,
+                key: stockKey,
+                settings: stockSettings,
+                cache: analysis.cache,
+                rvmStore: analysis.rvmStore,
+                ffmpeg: nil,
+                context: context
+            )
+            XCTFail("stock-keyed job must abort when a custom model was installed after queueing")
+        } catch MediaError.fileChanged {
+            // Expected: aborted without poisoning the stock cache key.
+        }
+        XCTAssertFalse(analysis.cache.contains(kind: .matte, key: stockKey))
+    }
+
     func testTheMatteFallsBackToVisionSayingSoAndRebuildsOnceWhenRVMArrives() async throws {
         try await SyntheticMedia.writeMovie(to: file("source/take-camera.mov"), .init(width: 320, height: 180, duration: 0.5))
         let camera = try await item("source/take-camera.mov")

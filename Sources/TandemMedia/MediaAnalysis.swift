@@ -463,13 +463,24 @@ public final class MediaAnalysis: @unchecked Sendable {
         guard let expected = Fingerprint(fingerprint), expected.matchesStat(of: source) else {
             throw MediaError.fileChanged(item.path)
         }
+        let checksRVM = kind == .matte && settings.matteModel == .robustVideoMatting
+        if checksRVM && rvmStore.customModelID() != settings.rvmCustomModel {
+            throw MediaError.fileChanged("RVM model")
+        }
+        var jobRVMStore = rvmStore
+        if checksRVM && settings.rvmCustomModel == nil {
+            jobRVMStore.allowCustomModel = false
+        }
         if kind == .converted { cache.removeStaleTemporaryFolders() }
         let pending = try cache.begin(kind: kind, key: key)
         do {
             try await AnalysisJobs.run(kind, source: input, item: item, settings: settings, into: pending.folder, context: context, timeRange: timeRange,
-                                       rvmStore: rvmStore, barkStore: barkStore, ffmpeg: ffmpeg)
+                                       rvmStore: jobRVMStore, barkStore: barkStore, ffmpeg: ffmpeg)
             try context.checkCancellation()
             guard expected.matchesStat(of: source) else { throw MediaError.fileChanged(item.path) }
+            if checksRVM && rvmStore.customModelID() != settings.rvmCustomModel {
+                throw MediaError.fileChanged("RVM model")
+            }
             // Only a fallback matte or transcript due for a rebuild is still there.
             if cache.contains(kind: kind, key: key) { cache.remove(kind: kind, key: key) }
             try cache.commit(pending, fingerprint: fingerprint, algorithmVersion: kind.algorithmVersion, settings: canonical ?? settings.canonical(for: kind, item: item), source: item.path)
