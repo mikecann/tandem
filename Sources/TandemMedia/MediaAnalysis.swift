@@ -217,8 +217,7 @@ public final class MediaAnalysis: @unchecked Sendable {
                 return folder.appendingPathComponent(MatteJob.file)
             }
             if let range,
-               let span = matteSpanURL(for: item, settings: candidate, covering: range, current: true),
-               MatteFallback.read(from: span.deletingLastPathComponent()) == nil {
+               let span = matteSpanURL(for: item, settings: candidate, covering: range, current: true, excludingFallbacks: true) {
                 return span
             }
         }
@@ -596,7 +595,7 @@ extension MediaAnalysis {
     /// end of its file with a transition, a picture delay or held edges
     /// asks for a little past it, the stretches stop at the end
     /// (`MatteSpans.ordered`), and the composition holds the last frame.
-    private func matteSpanURL(for item: MediaItem, settings: AnalysisSettings, covering range: TimeRange, current: Bool = false) -> URL? {
+    private func matteSpanURL(for item: MediaItem, settings: AnalysisSettings, covering range: TimeRange, current: Bool = false, excludingFallbacks: Bool = false) -> URL? {
         var range = range
         if let duration = item.duration, duration > .zero {
             range = TimeRange(start: min(range.start, duration), end: min(range.end, duration))
@@ -608,6 +607,11 @@ extension MediaAnalysis {
         }
         var candidates: [Candidate] = []
         for made in matteSpans(for: item, settings: settings) where made.span.contains(range) {
+            if excludingFallbacks,
+               let folder = cache.lookup(kind: .matte, key: made.key),
+               MatteFallback.read(from: folder) != nil {
+                continue
+            }
             let stale = needsRebuild(.matte, key: made.key, settings: settings)
             if current && stale { continue }
             candidates.append(Candidate(key: made.key, length: made.span.end - made.span.start, stale: stale))
@@ -627,18 +631,18 @@ extension MediaAnalysis {
     /// else a Vision fallback on the current key.
     public func matteURL(for item: MediaItem, mode: CutoutMode?, covering range: TimeRange) -> URL? {
         let resolved = resolvedSettings(for: .matte, settings: matteSettings(mode: mode))
+        let isCustom = resolved.rvmCustomModel != nil
         let currentWhole = entryFolder(.matte, for: item, settings: resolved)
-        if let folder = currentWhole, !(resolved.rvmCustomModel != nil && MatteFallback.read(from: folder) != nil) {
+        if let folder = currentWhole, !(isCustom && MatteFallback.read(from: folder) != nil) {
             return folder.appendingPathComponent(MatteJob.file)
         }
-        let currentSpan = matteSpanURL(for: item, settings: resolved, covering: range)
-        if let span = currentSpan, !(resolved.rvmCustomModel != nil && MatteFallback.read(from: span.deletingLastPathComponent()) != nil) {
+        if let span = matteSpanURL(for: item, settings: resolved, covering: range, excludingFallbacks: isCustom) {
             return span
         }
         if let standIn = standInMatteURL(for: item, resolved: resolved, covering: range) {
             return standIn
         }
-        return currentWhole?.appendingPathComponent(MatteJob.file) ?? currentSpan
+        return currentWhole?.appendingPathComponent(MatteJob.file) ?? matteSpanURL(for: item, settings: resolved, covering: range)
     }
 
     /// True when the matte `matteURL(for:mode:covering:)` serves is a stand-in
@@ -646,12 +650,12 @@ extension MediaAnalysis {
     /// custom RVM model.
     public func matteIsStandIn(for item: MediaItem, mode: CutoutMode?, covering range: TimeRange) -> Bool {
         let resolved = resolvedSettings(for: .matte, settings: matteSettings(mode: mode))
+        let isCustom = resolved.rvmCustomModel != nil
         if let folder = entryFolder(.matte, for: item, settings: resolved),
-           !(resolved.rvmCustomModel != nil && MatteFallback.read(from: folder) != nil) {
+           !(isCustom && MatteFallback.read(from: folder) != nil) {
             return false
         }
-        if let span = matteSpanURL(for: item, settings: resolved, covering: range),
-           !(resolved.rvmCustomModel != nil && MatteFallback.read(from: span.deletingLastPathComponent()) != nil) {
+        if matteSpanURL(for: item, settings: resolved, covering: range, excludingFallbacks: isCustom) != nil {
             return false
         }
         return standInMatteURL(for: item, resolved: resolved, covering: range) != nil
@@ -659,12 +663,27 @@ extension MediaAnalysis {
 
     /// Names the stretches' mattes made for `item`, for `servedMatte`,
     /// while they can serve: until the whole file's current matte is made
-    /// in both cutout modes. (A stand-in from before an RVM version change
-    /// doesn't count; stretches serve ahead of it.)
+    /// in both cutout modes (including stock stand-in stretches that can serve
+    /// before a custom whole matte or custom stretch lands).
     func servedMatteSpans(for item: MediaItem) -> [String] {
-        let modes = [matteSettings(mode: nil), matteSettings(mode: .person)]
-        guard modes.contains(where: { entryFolder(.matte, for: item, settings: $0) == nil }) else { return [] }
-        return modes.flatMap { matteSpans(for: item, settings: $0).map(\.key) }
+        let modes = [matteSettings(mode: nil), matteSettings(mode: .person)].map { resolvedSettings(for: .matte, settings: $0) }
+        func wholeIsReady(_ settings: AnalysisSettings) -> Bool {
+            guard let folder = entryFolder(.matte, for: item, settings: settings) else { return false }
+            return !(settings.rvmCustomModel != nil && MatteFallback.read(from: folder) != nil)
+        }
+        guard modes.contains(where: { !wholeIsReady($0) }) else { return [] }
+        var keys = modes.flatMap { matteSpans(for: item, settings: $0).map(\.key) }
+        for mode in modes where !wholeIsReady(mode) {
+            for candidate in standInMatteSettings(for: mode) {
+                for span in matteSpans(for: item, settings: candidate) {
+                    if let folder = cache.lookup(kind: .matte, key: span.key),
+                       MatteFallback.read(from: folder) == nil {
+                        keys.append("standin:\(span.key)")
+                    }
+                }
+            }
+        }
+        return keys
     }
 
     /// Queues the matte of one stretch of a file and returns its job ID,

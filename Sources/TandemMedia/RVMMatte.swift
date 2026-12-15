@@ -92,15 +92,17 @@ enum RVMMatte {
         let src = description.inputDescriptionsByName["src"]?.imageConstraint
         let pha = description.outputDescriptionsByName["pha"]?.imageConstraint
         try validateModelContract(
+            srcFormat: src?.pixelFormatType,
             srcSize: src.map { CGSize(width: $0.pixelsWide, height: $0.pixelsHigh) },
             phaFormat: pha?.pixelFormatType,
             phaSize: pha.map { CGSize(width: $0.pixelsWide, height: $0.pixelsHigh) }
         )
     }
 
-    static func validateModelContract(srcSize: CGSize?, phaFormat: OSType?, phaSize: CGSize?) throws {
-        guard let srcSize, srcSize.width > 0, srcSize.height > 0 else {
-            throw Unavailable(reason: "the RVM model is missing a valid src image input")
+    static func validateModelContract(srcFormat: OSType?, srcSize: CGSize?, phaFormat: OSType?, phaSize: CGSize?) throws {
+        guard let srcFormat, let srcSize, srcSize.width > 0, srcSize.height > 0,
+              srcFormat == kCVPixelFormatType_32BGRA || srcFormat == kCVPixelFormatType_32ARGB else {
+            throw Unavailable(reason: "the RVM model is missing a valid 32-bit colour src image input")
         }
         guard let phaFormat, let phaSize,
               phaFormat == kCVPixelFormatType_OneComponent8,
@@ -220,6 +222,9 @@ struct RVMModelStore: Sendable {
     /// Whether `custom.mlpackage` / `custom.mlmodel` in `folder` overrides the
     /// downloaded stock model. Off only in tests comparing stock RVM directly.
     var allowCustomModel: Bool = true
+    /// Compiles a Core ML model URL. Tests swap this to exercise mid-compile
+    /// swap/removal guards without needing a real `.mlmodel` fixture.
+    var compile: @Sendable (URL) async throws -> URL = { try await MLModel.compileModel(at: $0) }
 
     static let standard = RVMModelStore(
         folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -314,35 +319,49 @@ struct RVMModelStore: Sendable {
         return target
     }
 
-    /// Regular files (including symlinked files) under `url`, or `url` itself
-    /// when it's a file, sorted by relative path so `.mlpackage` directories
-    /// hash and stamp reliably.
+    /// Regular files (including symlinked files and files inside symlinked
+    /// subdirectories) under `url`, or `url` itself when it's a file, sorted by
+    /// relative path so `.mlpackage` directories hash and stamp reliably.
     private static func regularFiles(at url: URL) -> [(relative: String, url: URL)] {
+        struct DirID: Hashable {
+            var dev: dev_t
+            var ino: ino_t
+        }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return [] }
         if !isDirectory.boolValue { return [(url.lastPathComponent, url)] }
-        guard let enumerator = FileManager.default.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-        let rootPath = url.standardizedFileURL.path
-        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         var files: [(String, URL)] = []
-        for case let file as URL in enumerator {
-            let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            let resolvedTarget = file.resolvingSymlinksInPath()
-            var targetIsDir: ObjCBool = false
-            let targetExists = FileManager.default.fileExists(atPath: resolvedTarget.path, isDirectory: &targetIsDir)
-            if targetExists {
-                if targetIsDir.boolValue { continue }
-            } else if values?.isSymbolicLink != true {
-                continue
+        var visited = Set<DirID>()
+
+        func walk(_ dir: URL, prefix: String) {
+            var dirStat = stat()
+            if stat(dir.path, &dirStat) == 0 {
+                let id = DirID(dev: dirStat.st_dev, ino: dirStat.st_ino)
+                guard visited.insert(id).inserted else { return }
             }
-            let full = file.standardizedFileURL.path
-            let relative = full.hasPrefix(prefix) ? String(full.dropFirst(prefix.count)) : file.lastPathComponent
-            files.append((relative, targetExists ? resolvedTarget : file))
+            guard let children = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            for child in children {
+                let name = child.lastPathComponent
+                let relative = prefix.isEmpty ? name : "\(prefix)/\(name)"
+                let resolvedTarget = child.resolvingSymlinksInPath()
+                var targetIsDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: resolvedTarget.path, isDirectory: &targetIsDir) {
+                    if targetIsDir.boolValue {
+                        walk(resolvedTarget, prefix: relative)
+                    } else {
+                        files.append((relative, resolvedTarget))
+                    }
+                } else if (try? child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+                    files.append((relative, child))
+                }
+            }
         }
+
+        walk(url, prefix: "")
         return files.sorted { $0.0 < $1.0 }
     }
 
@@ -433,7 +452,7 @@ struct RVMModelStore: Sendable {
                   Self.customIDCache.id(for: custom, stamp: beforeStamp) == expected else {
                 throw MediaError.fileChanged("RVM model")
             }
-            let compiled = try await MLModel.compileModel(at: custom)
+            let compiled = try await compile(custom)
             guard customModelURL() == custom,
                   Self.entryStamp(of: custom) == beforeStamp,
                   customModelID() == expected else {
@@ -449,7 +468,7 @@ struct RVMModelStore: Sendable {
         }
         let custom = customModelURL()
         let file = try await (custom != nil ? custom! : stockModelFile())
-        let compiled = try await MLModel.compileModel(at: file)
+        let compiled = try await compile(file)
         do {
             return (try MLModel(contentsOf: compiled, configuration: configuration), compiled, custom != nil)
         } catch {

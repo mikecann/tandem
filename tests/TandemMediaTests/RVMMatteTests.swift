@@ -321,17 +321,42 @@ final class RVMMatteTests: XCTestCase {
         // Overwrite target in place.
         try Data("weights-version-two-edited".utf8).write(to: v2)
         XCTAssertNotEqual(store.customModelID(), id2)
+
+        // Symlinked subdirectory inside custom.mlpackage is also traversed.
+        let extDir = temp.appendingPathComponent("external-weights-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: extDir, withIntermediateDirectories: true)
+        let extWeight = extDir.appendingPathComponent("weight.bin")
+        try Data("dir-link-v1".utf8).write(to: extWeight)
+        try FileManager.default.removeItem(at: weightsDir)
+        try FileManager.default.createSymbolicLink(at: weightsDir, withDestinationURL: extDir)
+        let idDir1 = try XCTUnwrap(store.customModelID())
+        try Data("dir-link-v2".utf8).write(to: extWeight)
+        XCTAssertNotEqual(store.customModelID(), idDir1, "edits inside symlinked subdirectories must change customModelID")
     }
 
     func testLoadModelPinnedToCustomIDRejectsRemovalOrSwap() async throws {
         let downloads = Counter()
-        let store = store(for: Data("stock".utf8), downloads: downloads)
+        var store = store(for: Data("stock".utf8), downloads: downloads)
         let package = try makeCustomPackage(in: store.folder, weightBytes: Data("model-a".utf8))
+        let weightFile = package.appendingPathComponent("Data/com.apple.CoreML/weights/weight.bin")
         let idA = try XCTUnwrap(store.customModelID())
 
-        // Swap to model B before loading.
-        let weightFile = package.appendingPathComponent("Data/com.apple.CoreML/weights/weight.bin")
-        try Data("model-b-different".utf8).write(to: weightFile)
+        // Mutate weight.bin *during* compilation (post-compile ABA guard): compiled dir must be cleaned up and load rejected.
+        let compiledMarker = temp.appendingPathComponent("compiled-mid-swap", isDirectory: true)
+        store.compile = { _ in
+            try FileManager.default.createDirectory(at: compiledMarker, withIntermediateDirectories: true)
+            try Data("model-b-swapped-mid-compile".utf8).write(to: weightFile)
+            return compiledMarker
+        }
+        do {
+            _ = try await store.loadModel(expectedCustomModelID: idA)
+            XCTFail("pinned custom load must fail when model changes during compilation")
+        } catch MediaError.fileChanged {
+            // Expected.
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: compiledMarker.path), "discarded compiled artifact must be removed")
+
+        // Pre-compile swap also fails without running compile.
         do {
             _ = try await store.loadModel(expectedCustomModelID: idA)
             XCTFail("pinned custom load must fail when model B replaced model A")
@@ -361,14 +386,25 @@ final class RVMMatteTests: XCTestCase {
     }
 
     func testModelContractRejectsHalfResAndNonImageAlpha() {
-        // Matching 1280x720 8-bit greyscale passes.
+        // Matching 1280x720 32BGRA src and 8-bit greyscale pha passes.
         XCTAssertNoThrow(try RVMMatte.validateModelContract(
+            srcFormat: kCVPixelFormatType_32BGRA,
             srcSize: CGSize(width: 1280, height: 720),
             phaFormat: kCVPixelFormatType_OneComponent8,
             phaSize: CGSize(width: 1280, height: 720)
         ))
+        // Non-colour src input (e.g. grayscale) is rejected.
+        XCTAssertThrowsError(try RVMMatte.validateModelContract(
+            srcFormat: kCVPixelFormatType_OneComponent8,
+            srcSize: CGSize(width: 1280, height: 720),
+            phaFormat: kCVPixelFormatType_OneComponent8,
+            phaSize: CGSize(width: 1280, height: 720)
+        )) { error in
+            XCTAssertTrue(error is RVMMatte.Unavailable)
+        }
         // Half-resolution pha output is rejected.
         XCTAssertThrowsError(try RVMMatte.validateModelContract(
+            srcFormat: kCVPixelFormatType_32BGRA,
             srcSize: CGSize(width: 1280, height: 720),
             phaFormat: kCVPixelFormatType_OneComponent8,
             phaSize: CGSize(width: 640, height: 360)
@@ -377,6 +413,7 @@ final class RVMMatteTests: XCTestCase {
         }
         // Non-image (e.g. MLMultiArray) pha output has nil imageConstraint and is rejected.
         XCTAssertThrowsError(try RVMMatte.validateModelContract(
+            srcFormat: kCVPixelFormatType_32BGRA,
             srcSize: CGSize(width: 1280, height: 720),
             phaFormat: nil,
             phaSize: nil

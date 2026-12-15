@@ -507,7 +507,7 @@ final class RenderPlanTests: XCTestCase {
         assets.standInMattes = ["med_cam"]
         let plan = RenderPlanner.plan(project(video: [Track(kind: .video, name: "Camera", clips: [pip])]), format: nil, assets: assets)
         XCTAssertNotNil(plan.videoSegments.first { $0.role == .matte }, "the stand-in is still used")
-        XCTAssertTrue(plan.warnings.contains { $0.contains("still being remade") }, "\(plan.warnings)")
+        XCTAssertTrue(plan.warnings.contains { $0.contains("previous cutout matte") }, "\(plan.warnings)")
     }
 
     func testAPictureThatLagsItsSoundIsShownLaterInTheFile() {

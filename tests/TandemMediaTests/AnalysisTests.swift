@@ -542,6 +542,28 @@ final class AnalysisTests: TempFolderTestCase {
         XCTAssertEqual(analysis.matteURL(for: camera, mode: nil, covering: played), stockStretch.appendingPathComponent(MatteJob.file))
         XCTAssertTrue(analysis.matteIsStandIn(for: camera, mode: nil, covering: played))
         XCTAssertNil(analysis.matteURL(for: camera, mode: nil, covering: TimeRange(start: Time(seconds: 6), end: Time(seconds: 7))))
+        let servedWithStandIn = try XCTUnwrap(analysis.servedMatte(for: camera))
+        XCTAssertTrue(servedWithStandIn.contains("standin:\(key)"), "servedMatte must track stock stand-in stretch: \(servedWithStandIn)")
+
+        // A shorter Vision fallback stretch on the custom key must not hide a longer real custom stretch.
+        var customSettings = analysis.settings
+        customSettings.rvmCustomModel = try XCTUnwrap(analysis.rvmStore.customModelID())
+        let shortFallbackCanonical = analysis.matteSpanCanonical(camera, settings: customSettings, span: UpscaleSpan(start: 2, end: 5))
+        let shortKey = AnalysisCache.key(fingerprint: fingerprint, kind: .matte, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: shortFallbackCanonical)
+        let pShort = try analysis.cache.begin(kind: .matte, key: shortKey)
+        try Data([1]).write(to: pShort.folder.appendingPathComponent(MatteJob.file))
+        try MatteFallback(reason: "broken", model: analysis.rvmStore.stamp()).write(to: pShort.folder)
+        _ = try analysis.cache.commit(pShort, fingerprint: fingerprint, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: shortFallbackCanonical, source: camera.path)
+
+        let longRealCanonical = analysis.matteSpanCanonical(camera, settings: customSettings, span: UpscaleSpan(start: 1, end: 6))
+        let longKey = AnalysisCache.key(fingerprint: fingerprint, kind: .matte, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: longRealCanonical)
+        let pLong = try analysis.cache.begin(kind: .matte, key: longKey)
+        try Data([1]).write(to: pLong.folder.appendingPathComponent(MatteJob.file))
+        let longReal = try analysis.cache.commit(pLong, fingerprint: fingerprint, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: longRealCanonical, source: camera.path)
+
+        XCTAssertEqual(analysis.matteURL(for: camera, mode: nil, covering: played), longReal.appendingPathComponent(MatteJob.file),
+                       "real overlapping custom stretch must be chosen ahead of shorter fallback stretch")
+        XCTAssertFalse(analysis.matteIsStandIn(for: camera, mode: nil, covering: played))
     }
 
     /// When a broken custom model fails to compile and commits a Vision
