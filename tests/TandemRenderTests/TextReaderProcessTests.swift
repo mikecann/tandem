@@ -120,11 +120,11 @@ final class TextReaderProcessTests: XCTestCase {
         reader.retire()
         XCTAssertTrue(reader.isGone)
         XCTAssertTrue(reader.process.isRunning, "not ended under frames still in it")
-        XCTAssertNil(reader.read(try Self.picture(of: "jane@example.com"), at: .zero), "a new frame goes to a fresh one")
+        XCTAssertNil(reader.read(try Self.picture(of: "jane@example.com"), at: .zero), "it refuses a new frame, for FrameTextReader to send it to a fresh one")
     }
 
-    /// One a frame stalls is marked, so that frame isn't tried again in
-    /// another helper only to stall it too.
+    /// A helper that a frame stalls is marked, so FrameTextReader doesn't
+    /// try that frame again in another helper only to stall it too.
     func testAStalledFrameMarksItsHelper() throws {
         let stuck = #"printf '{"protocolVersion":1}\n'; exec sleep 600"#
         let reader = try XCTUnwrap(TextReaderProcess.start(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", stuck], ready: 5, frameTimeout: 1))
