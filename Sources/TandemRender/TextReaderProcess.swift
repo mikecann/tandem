@@ -27,8 +27,9 @@ public final class TextReaderProcess: @unchecked Sendable {
     /// don't agree, the app reads the frames itself.
     static let protocolVersion = 1
     static let concurrency = 4
-    /// Bigger than any frame a privacy check renders (3840 wide).
-    static let maxSide = 8192
+    /// Bigger than any frame a privacy check renders: 3840 wide, and a tall
+    /// layout's height to match (1080x2400 at 3840 wide is 8533 tall).
+    static let maxSide = 16384
 
     /// The `tandem` beside this process's executable: in Tandem.app the CLI
     /// sits next to tandem-app, and the CLI is its own. Nil in a test
@@ -39,7 +40,7 @@ public final class TextReaderProcess: @unchecked Sendable {
         return FileManager.default.isExecutableFile(atPath: tandem.path) ? tandem : nil
     }
 
-    private let process: Process
+    let process: Process
     private let frameTimeout: TimeInterval
     private let input: Stdin
     private let output: FileHandle
@@ -71,6 +72,9 @@ public final class TextReaderProcess: @unchecked Sendable {
                 for part in parts { try handle.write(contentsOf: part) }
                 return true
             } catch {
+                // Part of a frame may have gone, so nothing after it could
+                // be read in step: send no more.
+                close()
                 return false
             }
         }
@@ -97,8 +101,8 @@ public final class TextReaderProcess: @unchecked Sendable {
         do { try reader.process.run() } catch { return nil }
         reader.listen()
         guard reader.hello.wait(timeout: .now() + timeout) == .success, reader.lock.withLock({ reader.greeted }) else {
-            reader.finish()
-            if reader.process.isRunning { reader.process.terminate() }
+            reader.stop(because: "it didn't say it was ready")
+            reader.end()
             return nil
         }
         return reader
@@ -128,6 +132,22 @@ public final class TextReaderProcess: @unchecked Sendable {
         sending.async { [input] in input.close() }
     }
 
+    /// True once it has crashed, been ended or stopped making sense: start
+    /// another.
+    var isGone: Bool { lock.withLock { gone != nil } }
+
+    /// Ends a helper that is stuck: SIGTERM, then SIGKILL if that didn't
+    /// do it. Its death also fails a frame stuck going to it, which frees
+    /// `sending` to close its stdin.
+    private func end() {
+        guard process.isRunning else { return }
+        process.terminate()
+        let pid = process.processIdentifier
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { [process] in
+            if process.isRunning { kill(pid, SIGKILL) }
+        }
+    }
+
     /// What the helper read on `image`, or nil when it has gone (it
     /// crashed, was killed or got stuck), for the caller to read the frame
     /// itself.
@@ -148,10 +168,9 @@ public final class TextReaderProcess: @unchecked Sendable {
         sending.async { [input, weak self] in
             if !input.send([header, pixels]) { self?.stop(because: "couldn't send it a frame") }
         }
-        // Ending a stuck helper also frees a frame stuck going to it.
         if pending.done.wait(timeout: .now() + frameTimeout) == .timedOut {
             stop(because: "it took over \(Int(frameTimeout)) s on a frame")
-            if process.isRunning { process.terminate() }
+            end()
         }
         guard let reply = lock.withLock({ pending.reply }) else { return nil }
         return ReadFrame(
@@ -167,14 +186,16 @@ public final class TextReaderProcess: @unchecked Sendable {
         let thread = Thread { [weak self, output] in
             var buffer = Data()
             while true {
-                let chunk = output.availableData
-                if chunk.isEmpty { break }
+                // read(2) returns what's there; FileHandle's availableData
+                // raises an Objective-C exception on an error, which would
+                // end the app, and read(upToCount:) waits for the whole count.
+                guard let chunk = Self.readSome(output.fileDescriptor) else { break }
                 buffer.append(chunk)
                 while let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) {
                     let line = buffer[buffer.startIndex..<newline]
                     buffer = Data(buffer[buffer.index(after: newline)...])
                     guard let self else { return }
-                    self.received(Data(line))
+                    autoreleasepool { self.received(Data(line)) }
                 }
             }
             self?.stop(because: "it exited")
@@ -182,6 +203,17 @@ public final class TextReaderProcess: @unchecked Sendable {
         thread.name = "TextReaderProcess"
         thread.qualityOfService = .utility
         thread.start()
+    }
+
+    /// Whatever's waiting on `descriptor`, up to 64 KB, or nil at its end.
+    private static func readSome(_ descriptor: Int32) -> Data? {
+        var bytes = [UInt8](repeating: 0, count: 1 << 16)
+        while true {
+            let count = Darwin.read(descriptor, &bytes, bytes.count)
+            if count > 0 { return Data(bytes[0..<count]) }
+            if count < 0, errno == EINTR { continue }
+            return nil
+        }
     }
 
     private func received(_ line: Data) {
@@ -193,7 +225,14 @@ public final class TextReaderProcess: @unchecked Sendable {
             if !agrees { stop(because: "it speaks protocol \(hello.protocolVersion), not \(Self.protocolVersion)") }
             return
         }
-        guard let reply = try? decoder.decode(Reply.self, from: line) else { return }
+        guard let reply = try? decoder.decode(Reply.self, from: line) else {
+            // Something else wrote to its stdout (a library, with fd 1 not
+            // moved aside), so what comes next can't be trusted. Its frames
+            // go to another helper rather than waiting out frameTimeout.
+            stop(because: "it wrote something that isn't a reply")
+            end()
+            return
+        }
         let pending: Pending? = lock.withLock {
             let pending = waiting.removeValue(forKey: reply.id)
             pending?.reply = reply
@@ -262,16 +301,16 @@ public final class TextReaderProcess: @unchecked Sendable {
         let reading = DispatchGroup()
         defer { reading.wait() }
         while true {
-            guard let header = readExactly(12, from: input) else { return 0 }
+            guard let header = autoreleasepool(invoking: { readExactly(12, from: input) }) else { return 0 }
             let values = (0..<3).map { index in
                 header.subdata(in: index * 4..<index * 4 + 4).withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) }
             }
             let (id, width, height) = (values[0], Int(values[1]), Int(values[2]))
             guard width > 0, height > 0, width <= maxSide, height <= maxSide else {
-                FileHandle.standardError.write(Data("tandem \(command): a \(width)x\(height) frame isn't one I read.\n".utf8))
+                try? FileHandle.standardError.write(contentsOf: Data("tandem \(command): a \(width)x\(height) frame isn't one I read.\n".utf8))
                 return 1
             }
-            guard let pixels = readExactly(width * height * 4, from: input) else { return 0 }
+            guard let pixels = autoreleasepool(invoking: { readExactly(width * height * 4, from: input) }) else { return 0 }
             slots.wait()
             reading.enter()
             DispatchQueue.global(qos: .utility).async {
@@ -281,11 +320,14 @@ public final class TextReaderProcess: @unchecked Sendable {
                 }
                 let reply: Reply
                 if let image = image(pixels, width: width, height: height) {
-                    reply = Reply(id: id, frame: recognise(image))
+                    reply = autoreleasepool { Reply(id: id, frame: recognise(image)) }
                 } else {
                     reply = Reply(id: id, lines: [], codes: [], error: "The text reader couldn't rebuild a \(width)x\(height) frame.")
                 }
-                send((try? JSONEncoder().encode(reply)) ?? Data())
+                // What can't be written (a NaN box) fails the frame rather
+                // than leaving it unanswered.
+                let failed = Reply(id: id, lines: [], codes: [], error: "The text reader couldn't send back what it read.")
+                send((try? JSONEncoder().encode(reply)) ?? (try? JSONEncoder().encode(failed)) ?? Data())
             }
         }
     }

@@ -193,6 +193,23 @@ final class FrameScannerTests: XCTestCase {
         XCTAssertEqual(fired.count, 1, "once")
     }
 
+    /// The privacy reader reads each frame's text between samples, which a
+    /// fresh install's first frame takes 30 to 40 s over: that isn't
+    /// AVFoundation stalling, and the wait starts again after it.
+    func testTheStallWatchDoesntCountWorkBetweenFrames() {
+        let fired = LockedCount()
+        let watch = StallWatch(limit: 1000) { fired.add() }
+        defer { watch.stop() }
+        watch.paused {
+            watch.tick(at: Date() + 5000)
+            XCTAssertFalse(watch.stalled, "not while the caller works")
+        }
+        watch.tick(at: Date() + 900)
+        XCTAssertFalse(watch.stalled, "the wait starts again after it")
+        watch.tick(at: Date() + 1001)
+        XCTAssertTrue(watch.stalled)
+    }
+
     func testOnlyTheRangesAskedForAreRead() async throws {
         let media = try TestMedia()
         try await media.movie("grey.mov", seconds: 3, draw: { _, c in TestMedia.fill(c, 0.5, 0.5, 0.5) })

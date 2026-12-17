@@ -74,6 +74,41 @@ final class TextReaderProcessTests: XCTestCase {
         let asked = Date()
         XCTAssertNil(quiet.read(try Self.picture(of: "jane@example.com"), at: .zero))
         XCTAssertLessThan(Date().timeIntervalSince(asked), 10)
+        XCTAssertTrue(quiet.isGone, "for FrameTextReader to start another")
+    }
+
+    /// A stuck helper that ignores SIGTERM, with a frame stuck going to it
+    /// (it never reads its stdin), is killed, which frees that frame.
+    func testAStuckHelperThatIgnoresSIGTERMIsKilled() throws {
+        let deaf = #"trap '' TERM; printf '{"protocolVersion":1}\n'; exec sleep 600"#
+        let reader = try XCTUnwrap(TextReaderProcess.start(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", deaf], ready: 5, frameTimeout: 1))
+        // Bigger than a pipe's buffer, so the write blocks.
+        XCTAssertNil(reader.read(try Self.picture(of: "jane@example.com"), at: .zero))
+        let killed = Date() + 15
+        while reader.process.isRunning, Date() < killed { Thread.sleep(forTimeInterval: 0.2) }
+        XCTAssertFalse(reader.process.isRunning, "SIGKILL after SIGTERM didn't do it")
+    }
+
+    /// A line that isn't a reply (a library writing to the helper's stdout)
+    /// ends the helper at once rather than leaving frames to time out.
+    func testAHelperThatWritesSomethingElseIsLeft() throws {
+        let noisy = #"printf '{"protocolVersion":1}\nE5RT encountered an STL exception\n'; exec sleep 600"#
+        let reader = try XCTUnwrap(TextReaderProcess.start(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", noisy], ready: 5))
+        let asked = Date()
+        XCTAssertNil(reader.read(try Self.picture(of: "jane@example.com"), at: .zero))
+        XCTAssertLessThan(Date().timeIntervalSince(asked), 10, "not frameTimeout's 300 s")
+        XCTAssertTrue(reader.isGone)
+    }
+
+    /// A tall layout read 3840 wide (1080x2400 is 8533 tall) still goes to
+    /// the helper.
+    func testATallFrameGoesAcross() throws {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 16, height: 8533, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let tall = try XCTUnwrap(context.makeImage())
+        XCTAssertNotNil(TextReaderProcess.pixels(tall))
     }
 
     /// The helper's side, in this process: frames in, what was read on

@@ -63,11 +63,16 @@ public final class FrameTextReader: @unchecked Sendable {
     private var built: Task<BuiltComposition, Error>?
     /// Where Vision reads this check's frames: a `tandem` of its own
     /// (`TextReaderProcess`), started with the first frame and ended with
-    /// this reader. Nil where there's no `tandem` to start (a test runner),
-    /// or it wouldn't start, and this process reads them.
+    /// this reader. This process reads them where there's no `tandem` to
+    /// start (a test runner), or helpers keep failing.
     private let helperLock = NSLock()
-    private var helperStarted = false
     private var helper: TextReaderProcess?
+    private var helperFrames = 0
+    private var helperFailures = 0
+    private var noHelper = false
+    /// A fresh helper after this many frames, so a long check never builds
+    /// up what the app had when Vision broke in it (about 30,000 frames).
+    static let framesPerHelper = 5_000
 
     /// `width` is how wide frames are rendered to be read: 1920 reads the
     /// text a viewer of a 1080p video could.
@@ -86,13 +91,28 @@ public final class FrameTextReader: @unchecked Sendable {
     /// How many frames Vision has read (frames like the one before aren't).
     public var framesRead: Int { lock.withLock { readCount } }
 
+    /// The helper to send the next frame to, a fresh one when the last
+    /// has read its share or died, or nil for this process to read it.
     private func textReader() -> TextReaderProcess? {
         helperLock.withLock {
-            if !helperStarted {
-                helperStarted = true
-                helper = TextReaderProcess.start()
+            if noHelper { return nil }
+            if let current = helper {
+                if current.isGone {
+                    helperFailures += 1
+                } else if helperFrames < Self.framesPerHelper {
+                    helperFrames += 1
+                    return current
+                }
+                // Frames in it still come back to their callers, then it ends.
+                helper = nil
             }
-            return helper
+            guard helperFailures < 3, let fresh = TextReaderProcess.start() else {
+                noHelper = true
+                return nil
+            }
+            helper = fresh
+            helperFrames = 1
+            return fresh
         }
     }
 
@@ -232,7 +252,12 @@ public final class FrameTextReader: @unchecked Sendable {
             let inputEvidence = FramePrivacyEvidence.read(pixels)
             while next < wanted.count, time == onFrame(wanted[next]) {
                 if image == nil { image = Self.cgImage(pixels) }
-                if let image { frames.append(annotated(read(image, at: wanted[next], last: &lastThumbnail, lastFrame: &lastFrame), with: inputEvidence, at: time)) }
+                if let image {
+                    // Vision's time isn't AVFoundation stalling: the helper
+                    // has its own limit (`TextReaderProcess.frameTimeout`).
+                    let read = watch.paused { self.read(image, at: wanted[next], last: &lastThumbnail, lastFrame: &lastFrame) }
+                    frames.append(annotated(read, with: inputEvidence, at: time))
+                }
                 next += 1
             }
         }
@@ -258,8 +283,9 @@ public final class FrameTextReader: @unchecked Sendable {
             frame.time = time
             return frame
         }
-        // In the helper, or here when there's none or it has gone.
-        let frame = textReader()?.read(image, at: time) ?? Self.recognise(image, at: time)
+        // In a helper; again in a fresh one if that one died on it; here when
+        // there's none.
+        let frame = textReader()?.read(image, at: time) ?? textReader()?.read(image, at: time) ?? Self.recognise(image, at: time)
         last = thumbnail
         lastFrame = frame
         lock.withLock { readCount += 1 }
