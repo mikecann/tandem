@@ -221,6 +221,7 @@ enum CompositionAssembler {
         var pictureTransforms: [String: CGAffineTransform] = [:]
         var matteTransforms: [String: CGAffineTransform] = [:]
         var pictureSources: [String: SourceTrack] = [:]
+        var placedPictures: [String: PlacedPicture] = [:]
         var pictureTimings: [String: SourcePrivacyTiming] = [:]
         var matteSources: [String: SourceTrack] = [:]
         var pictureRecovery: [String: TimeRange] = [:]
@@ -265,6 +266,15 @@ enum CompositionAssembler {
                 if segment.role == .picture {
                     pictureTransforms[segment.clipID] = source.preferredTransform
                     pictureSources[segment.clipID] = direct
+                    // Opaque only turned square to the frame (a file turned
+                    // 15° or sheared leaves corners open) and with frames
+                    // to show.
+                    let upright = source.naturalSize.applying(source.preferredTransform)
+                    let square = FramePrivacyEvidence.preservesPixelGrid(source.preferredTransform)
+                    placedPictures[segment.clipID] = PlacedPicture(
+                        size: CGSize(width: abs(upright.width), height: abs(upright.height)),
+                        opaque: source.opaque && square && source.videoRange.duration.isNumeric && source.videoRange.duration > .zero
+                    )
                     pictureTimings[segment.clipID] = source.timing
                     pictureRecovery[segment.clipID] = bad?.timeline
                 } else {
@@ -438,6 +448,7 @@ enum CompositionAssembler {
             warnings: warnings.list
         )
         built.audioGains = audioGains
+        built.pictures = placedPictures
         return built
     }
 

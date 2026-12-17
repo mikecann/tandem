@@ -65,10 +65,10 @@ final class CheckProgressTests: XCTestCase {
         // Another check running at the same time, maybe the same agent's
         // on another format, isn't this one.
         XCTAssertEqual(follower.lines(for: progress("check_b", read: 29_000, readTo: 990)), [])
-        XCTAssertEqual(follower.lines(for: progress("check_a", read: 300, readTo: 10)), ["Privacy check: read 1% (300 of 30000 frames), every frame to 0:10 of 16:40."])
+        XCTAssertEqual(follower.lines(for: progress("check_a", read: 300, readTo: 10)), ["Privacy check: read 1% (300 of 30000 frames), up to 0:10 of 16:40."])
         XCTAssertEqual(follower.lines(for: progress("check_a", read: 600, readTo: 20)), [], "still under 10%")
         XCTAssertEqual(follower.lines(for: ServiceEvent(seq: 0, kind: .edit, revision: 2)), [])
-        XCTAssertEqual(follower.lines(for: progress("check_a", read: 12_100, readTo: 400)), ["Privacy check: read 40% (12100 of 30000 frames), every frame to 6:40 of 16:40."])
+        XCTAssertEqual(follower.lines(for: progress("check_a", read: 12_100, readTo: 400)), ["Privacy check: read 40% (12100 of 30000 frames), up to 6:40 of 16:40."])
         XCTAssertEqual(follower.lines(for: progress("check_a", read: 30_000, readTo: nil, state: .done)), [], "the result says the rest")
     }
 
@@ -82,7 +82,7 @@ final class CheckProgressTests: XCTestCase {
         _ = follower.lines(for: progress("check_a", read: 16_200, readTo: 540))
         let explained = follower.explain(dropped) as? ServiceError
         XCTAssertEqual(explained?.code, ServiceError.Code.interrupted.rawValue)
-        XCTAssertTrue(explained?.message.contains("read 54% (16200 of 30000 frames), every frame to 9:00 of 16:40") == true, explained?.message ?? "")
+        XCTAssertTrue(explained?.message.contains("read 54% (16200 of 30000 frames), up to 9:00 of 16:40") == true, explained?.message ?? "")
         XCTAssertFalse(explained?.message.contains("If this was an edit") == true)
         // It finished reading and only the answer was lost.
         _ = follower.lines(for: progress("check_a", read: 30_000, readTo: nil, state: .done))
@@ -122,7 +122,9 @@ final class CheckProgressTests: XCTestCase {
         _ = try await client.call(CheckRequest(from: t(0), to: t(0.5), privacy: true, progressID: "check_api"), onEvent: heard.add)
         let first = try XCTUnwrap(heard.progress("check_api").first, "heard nothing")
         XCTAssertEqual(first.read, 0, "the start, with the frames to read")
-        XCTAssertEqual(first.frames, 15)
+        // Half a second of one picture: its first frame, read on the
+        // half-second grid.
+        XCTAssertEqual(first.frames, 1)
     }
 
     /// With the project closed, the check runs in the CLI's own process
@@ -137,12 +139,14 @@ final class CheckProgressTests: XCTestCase {
         let heard = Heard()
         _ = try await client.call(CheckRequest(from: t(0), to: t(0.5), privacy: true, progressID: "check_here"), onEvent: heard.add)
         let heardHere = heard.progress("check_here")
-        XCTAssertEqual(heardHere.first?.frames, 15)
+        _ = try await client.call(CheckRequest(from: t(0), to: t(0.5), privacy: true, progressID: "check_every", everyFrame: true), onEvent: heard.add)
+        XCTAssertEqual(heardHere.first?.frames, 1)
+        XCTAssertEqual(heard.progress("check_every").first?.frames, 15, "every frame with --every-frame")
         XCTAssertEqual(heardHere.last?.state, .done, "the last event is heard too")
     }
 
     /// `--changed` reads stretches with time between them it doesn't read,
-    /// so "every frame to 10:00" would be untrue.
+    /// so "up to 10:00" would be untrue.
     func testSeveralStretchesSayNoReadToTime() {
         let hub = EventHub()
         let one = CheckProgressPublisher(hub: hub, id: "check_one", author: "claude", format: nil, start: t(10), end: t(20), stretches: 1)
@@ -170,7 +174,7 @@ final class CheckProgressTests: XCTestCase {
     func testASecondTryCountsFromTheStartAgain() {
         let follower = CheckFollower(id: "check_a")
         XCTAssertEqual(follower.lines(for: progress("check_a", read: 9_000, readTo: 300)).count, 1)
-        XCTAssertEqual(follower.lines(for: progress("check_a", read: 0, readTo: 0)), ["Privacy check: read 0% (0 of 30000 frames), every frame to 0:00 of 16:40."])
+        XCTAssertEqual(follower.lines(for: progress("check_a", read: 0, readTo: 0)), ["Privacy check: read 0% (0 of 30000 frames), up to 0:00 of 16:40."])
         XCTAssertEqual(follower.lines(for: progress("check_a", read: 3_100, readTo: 100)).count, 1)
     }
 }

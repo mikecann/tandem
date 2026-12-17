@@ -781,29 +781,39 @@ From his review comments on the Daytona and Build Your Own Convex videos
   overlap at all, and close them up (remove the sliver, pull the next
   clip's start back to it; mikecann/tandem#48 and #49). Fill tiny picture
   gaps, and drop fades on joins that became continuous: they dip mid-word.
-- **Sweep for private text before every export.** Run `tandem check
-  --privacy` over the whole video, as the last edit before exporting, and
-  again with `--format <id>` for each format the project exports (its
-  warning names them). It
-  reads every output frame from original media as export renders it (blurs in place,
-  so text scrolling past a fixed blur shows up) and flags emails, phone
-  numbers, addresses, booking references, ID, money, crypto, travel, keys,
-  "before they go public" notes, lists of names and QR codes, with a
-  `redact` when its source is known. Transition or unknown-source findings
-  need a frame inspection; missing frames or OCR errors fail the scan.
-  Private-looking authored text is still flagged: a matching title cannot
-  prove that text in the underlying footage is safe.
-  For each suggested `redact`, look at it, widen to everything private round it, and apply on
-  its own. Then look through every readableText note too, with `tandem
-  frames` across it: the rules can't know a plan is internal or a quote is
-  someone else's. Don't treat an earlier "leave the blurs off for now" or
-  "unblur everything" as a sign-off on what shows, and don't sweep from
-  your own markers alone: on the Threadbear launch video four spots from
-  earlier markers missed a thread's answer listing Mike's personal and
-  work projects, readable at three places, and he caught it himself ("We show the
-  projects that I'm working on as well, don't we?"). Re-run it after
-  blurring, until it's clean or every flag left is a false alarm you've
-  looked at.
+- **Ask Mike before a privacy check, when the video may show something
+  private.** Screen recordings of his apps, inbox, messages, dashboards,
+  terminals, browser tabs or documents can show private text, and a sweep
+  by eye misses it: on the Threadbear launch video four spots from earlier
+  markers missed a thread's answer listing his personal and work projects,
+  readable at three places, and he caught it himself ("We show the
+  projects that I'm working on as well, don't we?"). For a video like
+  that, run `tandem check --privacy --estimate` and ask him in your
+  end-of-turn card whether to run the check: say what makes you think
+  something private may show (which recordings, about where) and how long
+  the estimate says it takes. A camera-only video doesn't need it, unless
+  he holds something readable up to the camera (then ask about `--all`). If he
+  says yes, run `tandem check --privacy` over the whole video, and again
+  with `--format <id>` for each format the project exports (its warning
+  names them). By default it reads every half second, the first frame of
+  each change on screen and every frame of each transition, and skips what
+  shows only the camera; `--every-frame` reads every frame (text shown
+  under half a second) and `--all` reads the camera too (a phone or
+  whiteboard on camera, a blur on camera footage). It reads original
+  media as export renders it (blurs in place, so text scrolling past a
+  fixed blur shows up) and flags emails, phone numbers, addresses, booking
+  references, ID, money, crypto, travel, keys, "before they go public"
+  notes, lists of names and QR codes, with a `redact` when its source is
+  known. Transition or unknown-source findings need a frame inspection;
+  missing frames or OCR errors fail the scan. Private-looking authored
+  text it reads is still flagged: a matching title cannot prove that text in the
+  underlying footage is safe. Look at each flag and every readableText
+  note (`tandem frames` across it: the rules can't know a plan is internal
+  or a quote is someone else's), show him what it found, and blur only
+  what he picks: each `redact` widened to everything private round it and
+  applied on its own. Don't treat an earlier "leave the blurs off for now"
+  or "unblur everything" as a sign-off on what shows. Re-run it after
+  blurring, until it's clean or every flag left is one he's looked at.
 - **Before uploading,** watch the start of the export, where sync problems
   show first. The limiter takes about 8 dB off his voice's peaks to reach
   -14 LUFS, and he hears that as artificial, so he asked for -16 after

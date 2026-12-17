@@ -221,25 +221,59 @@ screen files have started as late as 0.77 s, and a time 0.77 s early puts
 the redaction on before the QR code shows and takes it off while it's
 still there.
 
-## Find private text before export
+## Find private text
 
 A sweep by eye misses things. On the Threadbear launch video it missed a
 thread's answer listing Mike's projects (personal errands, travel, an
 internal plan) at three places, another person's quotes
 waiting for his OK, and lines scrolling through a strip above a fixed
-blur. `tandem check --privacy` reads the video as export renders it, a
-frame at the output frame rate, with Vision on the Mac, and flags what looks
-private. Run it on the whole video before every export:
+blur. `tandem check --privacy` reads the video as export renders it, with
+Vision on the Mac, and flags what looks private.
+
+It isn't run on every video. When the video may well show private
+information (screen recordings of Mike's apps, his inbox, messages,
+dashboards, terminals, browser tabs, documents), get an estimate first:
+
+```
+tandem check --privacy --estimate
+```
+
+It says how much it would read and skip, and about how long the check
+would take on this Mac, from timing a few seconds of the read (well under
+a minute). Then ask Mike in your end-of-turn card whether to run it: say
+what makes you think something private may show (which recordings, about
+where) and how long it would take. A video that's only the camera doesn't
+need it, unless something readable is held up to it (a phone, a letter, a
+whiteboard): then ask about `--all`. If he says yes, run it on the whole
+video:
 
 ```
 tandem check --privacy
 ```
 
-It reads every frame, so a long video takes a while: over half an hour for
-17 minutes of 4K. Let it run as one check rather than in sections: it waits
-as long as an export does, prints how far it has read every 10% (on
-stderr, not with `--json`), and if the app stops answering part way it
-says how far it got.
+By default it reads a frame every half second, the first frame of each
+change in what's on screen (so a clip shorter than half a second is read)
+and every frame of each transition (the launch video showed a screen
+through half a second of a section card's wipe). Where it finds something,
+it reads every frame round it, so each problem's edges are still to the
+frame. It skips stretches that show only camera footage, with nothing
+over it but Tandem's own titles and captions, transitions between camera
+clips included; a screen recording, even as a picture in picture, B-roll,
+an image, a sticker or a graphic is read. A camera hides a screen
+recording under it only where it covers the whole frame: opaque, not
+faded, cropped, turned or cut out, and its file there and readable. The
+result says what it skipped. Use `--all` for text the camera filmed (a
+phone held up, a whiteboard, or checking a blur on camera footage), and
+for titles over the camera. `--every-frame` reads every frame of what it
+reads, which catches text shown for under half a second inside one
+picture (an email flicking past in a screen recording) but takes far
+longer: with `--all`, every frame of the video, over half an hour for 17
+minutes of 4K.
+
+Let it run as one check rather than in sections: it waits as long as an
+export does, prints how far it has read every 10% (on stderr, not with
+`--json`), and if the app stops answering part way it says how far it got.
+Show Mike what it flagged, and blur only what he picks.
 
 Recognised private-looking text stays a finding even where a title contains
 the same words. A title's transparent padding cannot prove where OCR's glyphs
@@ -293,9 +327,7 @@ no format: scan it with plain `--privacy`, in that project.
 The redacts it gives are in the file's frame either way, and a redact
 covers every format.
 
-Reading every output frame from original media takes longer than the old
-half-second sweep. Re-run it after blurring until every flag left is one
-you've looked at. An earlier "leave the blurs off for now" isn't a sign-off
+Re-run it after blurring until every flag left is one you've looked at. An earlier "leave the blurs off for now" isn't a sign-off
 on what shows.
 
 ## Grade the camera take

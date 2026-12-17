@@ -86,6 +86,12 @@ indirect enum StackNode: Equatable {
     case layer(LayerRef)
     case transition(TransitionRef, from: StackNode?, to: StackNode?)
 
+    /// True for a transition, with either clip or both.
+    var isTransition: Bool {
+        if case .transition = self { return true }
+        return false
+    }
+
     /// Every clip drawn by this node.
     var layers: [LayerRef] {
         switch self {

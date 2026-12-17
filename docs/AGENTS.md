@@ -275,11 +275,12 @@ follows.
   recordings and a Short that opens on a back-reference, or a Q&A Short
   whose opening has no question; `--cuts` finds clipped words at cuts, and `--listen` hears
   each join and prints what's heard there.
-- `tandem check --privacy` before every export: private text a viewer
-  could read (emails, phone numbers, addresses, references, ID, money,
-  crypto, travel, keys, notes marked private, family, lists of names, QR
-  codes), with a `redact` suggestion when its source is known, and every stretch
-  of readable text to look through ([recipe](agents/layout-and-colour.md#find-private-text-before-export)).
+- `tandem check --privacy`: private text a viewer could read, with a
+  `redact` suggestion. When the video may well show something private
+  (screen recordings of Mike's apps, inbox, messages, terminals, browser
+  tabs, documents), run it with `--estimate`, ask Mike in your
+  end-of-turn card whether to run it (why, and how long it takes);
+  not for camera-only videos ([recipe](agents/layout-and-colour.md#find-private-text)).
 - `tandem claims` once the take is cut: every line that names something
   or makes a claim, with what's on screen over it. Answer each in
   `<name>.claims.json` and pin `--markdown` for Mike before the B-roll
@@ -336,7 +337,7 @@ One line each; `tandem help <command>` has the options and what they do.
 | `tandem diff --since <ref>` | what changed since a revision, backup or export |
 | `tandem restore --from <ref>` | put clips back as they were (dry run without `--apply`) |
 | `tandem validate` | check the project for problems |
-| `tandem check` | what Mike would catch in review (`--changed`, `--quick`, `--cuts`, `--listen`), or private text a viewer could read (`--privacy`, before every export) |
+| `tandem check` | what Mike would catch in review (`--changed`, `--quick`, `--cuts`, `--listen`), or private text a viewer could read (`--privacy`, when Mike says) |
 | `tandem sync [<seconds> \| --check \| <file>...]` | how late each camera's picture is, or set it; measure voice against lips on each file; or line another angle or mic up with the camera by sound |
 | `tandem comments` | Mike's timeline comments (`resolve <id>`) |
 | `tandem waiting` | what waits in every project in the folder (comments, handback, edits to review), read light, for tools watching a folder of Shorts |
@@ -378,7 +379,7 @@ maps every command to its HTTP endpoint and MCP tool.
 | [agents/edit-commands.md](agents/edit-commands.md) | batches, an index of every edit command, and what help doesn't say: levels, stickers, keyframe values, gain keyframes, crop units, `insertTime`, transitions and sounds, templates, section cards, joins |
 | [agents/cutting.md](agents/cutting.md) | Tighten pauses; Take out fillers; Cut a phrase; Rough cuts and false starts; Join through-edits; Keep the camera in sync; Add another angle or an external mic |
 | [agents/broll-and-titles.md](agents/broll-and-titles.md) | Show what he says: the proof list (`claims`); Put B-roll over a sentence; Add a title (presets, animations, style); Add a section card |
-| [agents/layout-and-colour.md](agents/layout-and-colour.md) | Set the PiP layout; Zoom into the screen recording; Hide part of the picture (`redact`); Find private text before export (`check --privacy`); Grade the camera take |
+| [agents/layout-and-colour.md](agents/layout-and-colour.md) | Set the PiP layout; Zoom into the screen recording; Hide part of the picture (`redact`); Find private text (`check --privacy`); Grade the camera take |
 | [agents/sound.md](agents/sound.md) | Level the voice; Tame the peaks on a quiet mic; Clean up a roomy mic; Check the sound; Put a swoosh on every push |
 | [agents/shorts.md](agents/shorts.md) | Make a short; Caption a short |
 | [agents/assets.md](agents/assets.md) | the asset library and shared library; Credits for the description; Reuse an intro, an outro or a call to action (segments) |

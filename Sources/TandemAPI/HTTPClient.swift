@@ -138,7 +138,7 @@ public final class TandemHTTPClient: @unchecked Sendable {
 
     /// Renders, archives and waits can take a while; everything else should
     /// be quick. A check renders too, and a privacy check can take as long
-    /// as an export: `check --privacy` reads every frame of
+    /// as an export: `check --privacy` read every frame of
     /// the film from original media, and on the Sammy cam video (16:40 of
     /// 4K) that ran past the 30 minutes checks used to get, so the CLI gave
     /// up while the app was still reading (26 Nov 2026). It reports how far
