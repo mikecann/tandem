@@ -239,7 +239,7 @@ struct RequestSources: FrameSources {
     }
 }
 
-public enum RenderError: Error, CustomStringConvertible, Equatable {
+public enum RenderError: LocalizedError, CustomStringConvertible, Equatable {
     case emptyTimeline
     case compositor(String)
     case media(String)
@@ -255,4 +255,8 @@ public enum RenderError: Error, CustomStringConvertible, Equatable {
         case .cancelled: return "Export cancelled."
         }
     }
+
+    // The CLI and HTTP API print `localizedDescription`, which for a plain
+    // Error is just "TandemRender.RenderError error 1", so say what happened.
+    public var errorDescription: String? { description }
 }

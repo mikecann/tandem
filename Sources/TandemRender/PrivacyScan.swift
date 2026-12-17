@@ -3,6 +3,7 @@ import CoreGraphics
 import ImageIO
 import TandemMedia
 import CoreImage
+import CoreML
 import Foundation
 import NaturalLanguage
 import TandemCore
@@ -249,7 +250,38 @@ public final class FrameTextReader: @unchecked Sendable {
 
     /// Vision's accurate text recognition, without language correction (it
     /// "corrects" emails, codes and keys into words), and its barcodes.
+    /// On the Neural Engine first, and on the CPU when that fails.
     static func recognise(_ image: CGImage, at time: Time) -> ReadFrame {
+        recognise(at: time, fallback: .shared) { onCPU in try perform(image, at: time, onCPU: onCPU) }
+    }
+
+    /// Vision's text model runs on the Neural Engine only, and in a long-running
+    /// process that can stop loading for good: Tandem's app, open since the
+    /// morning, failed every frame from 10:07 on 17 Dec 2026 (E5RT "Code: 13"
+    /// in the log) while `tandem` on its own read the same frames, so every
+    /// privacy check through the app failed. The CPU reads the same text,
+    /// slower. Once the Neural Engine has failed, this process stays on the
+    /// CPU rather than failing a try on every frame.
+    final class ComputeFallback: @unchecked Sendable {
+        static let shared = ComputeFallback()
+        private let lock = NSLock()
+        private var cpuOnly = false
+        var onCPU: Bool { lock.withLock { cpuOnly } }
+        func neuralEngineFailed() { lock.withLock { cpuOnly = true } }
+    }
+
+    static func recognise(at time: Time, fallback: ComputeFallback, attempt: (_ onCPU: Bool) throws -> ReadFrame) -> ReadFrame {
+        if !fallback.onCPU {
+            do { return try attempt(false) } catch {
+                fallback.neuralEngineFailed()
+            }
+        }
+        do { return try attempt(true) } catch {
+            return ReadFrame(time: time, lines: [], recognitionError: error.localizedDescription)
+        }
+    }
+
+    static func perform(_ image: CGImage, at time: Time, onCPU: Bool) throws -> ReadFrame {
         let text = VNRecognizeTextRequest()
         text.recognitionLevel = .accurate
         text.usesLanguageCorrection = false
@@ -257,9 +289,18 @@ public final class FrameTextReader: @unchecked Sendable {
         text.automaticallyDetectsLanguage = false
         text.recognitionLanguages = ["en-US"]
         let codes = VNDetectBarcodesRequest()
+        if onCPU {
+            // The CPU each stage offers. A stage with none keeps Vision's
+            // own choice, and if that fails the frame fails as before.
+            for request in [text, codes] as [VNRequest] {
+                for (stage, devices) in try request.supportedComputeStageDevices {
+                    guard let cpu = devices.first(where: { if case .cpu = $0 { return true } else { return false } }) else { continue }
+                    request.setComputeDevice(cpu, for: stage)
+                }
+            }
+        }
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        do { try handler.perform([text, codes]) }
-        catch { return ReadFrame(time: time, lines: [], recognitionError: error.localizedDescription) }
+        try handler.perform([text, codes])
         // Vision's boxes are from the bottom left.
         func flipped(_ box: CGRect) -> CGRect { CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height) }
         let lines = (text.results ?? []).compactMap { observation -> ReadLine? in

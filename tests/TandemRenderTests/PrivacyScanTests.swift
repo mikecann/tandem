@@ -659,10 +659,49 @@ final class PrivacyScanTests: XCTestCase {
             return true
         }
         let cg = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
-        let frame = FrameTextReader.recognise(cg, at: .zero)
-        XCTAssertTrue(frame.lines.contains { $0.text.contains("jane@example.com") }, "\(frame.lines.map(\.text))")
-        let line = try XCTUnwrap(frame.lines.first { $0.text.contains("jane@") })
-        XCTAssertEqual(line.box.midY, 115.0 / 720, accuracy: 0.03, "from the top")
-        XCTAssertEqual(frame.codes.count, 1)
+        // As the check reads it (the Neural Engine, falling back to the
+        // CPU), and on the CPU the fallback uses.
+        for (name, frame) in [("recognise", FrameTextReader.recognise(cg, at: .zero)), ("CPU", try FrameTextReader.perform(cg, at: .zero, onCPU: true))] {
+            XCTAssertNil(frame.recognitionError, name)
+            XCTAssertTrue(frame.lines.contains { $0.text.contains("jane@example.com") }, "\(name): \(frame.lines.map(\.text))")
+            let line = try XCTUnwrap(frame.lines.first { $0.text.contains("jane@") })
+            XCTAssertEqual(line.box.midY, 115.0 / 720, accuracy: 0.03, "from the top")
+            XCTAssertEqual(frame.codes.count, 1, name)
+        }
+    }
+
+    /// The app, open since the morning of 17 Dec 2026, lost the Neural
+    /// Engine's text model (E5RT "Code: 13") and every privacy check through
+    /// it failed on its first frame. A failed Neural Engine read is read
+    /// again on the CPU, and later frames go straight there.
+    func testTextRecognitionFallsBackToTheCPUWhenTheNeuralEngineFails() {
+        struct NeuralEngineGone: Error {}
+        let fallback = FrameTextReader.ComputeFallback()
+        var tries: [Bool] = []
+        let read = { (time: Time) in
+            FrameTextReader.recognise(at: time, fallback: fallback) { onCPU in
+                tries.append(onCPU)
+                if !onCPU { throw NeuralEngineGone() }
+                return ReadFrame(time: time, lines: [ReadLine(text: "jane@example.com", box: .zero, confidence: 1)])
+            }
+        }
+        let first = read(t(1))
+        XCTAssertNil(first.recognitionError)
+        XCTAssertEqual(first.lines.map(\.text), ["jane@example.com"])
+        XCTAssertEqual(tries, [false, true])
+        XCTAssertNil(read(t(2)).recognitionError)
+        XCTAssertEqual(tries, [false, true, true], "later frames skip the Neural Engine")
+
+        // Failing on the CPU too is still a failure: no clean result.
+        let broken = FrameTextReader.recognise(at: t(3), fallback: FrameTextReader.ComputeFallback()) { _ in throw NeuralEngineGone() }
+        XCTAssertNotNil(broken.recognitionError)
+    }
+
+    /// The CLI and API print `localizedDescription`: it said only
+    /// "TandemRender.RenderError error 1" for a failed privacy read.
+    func testRenderErrorsSayWhatWentWrong() {
+        let error: Error = RenderError.media("Text recognition failed at 01:40.000: no model.")
+        XCTAssertEqual(error.localizedDescription, "Text recognition failed at 01:40.000: no model.")
+        XCTAssertEqual((RenderError.compositor("no output buffer") as Error).localizedDescription, "Compositor: no output buffer")
     }
 }
