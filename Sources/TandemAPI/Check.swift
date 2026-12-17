@@ -31,10 +31,14 @@ public struct CheckRequest: ServiceCall {
     /// With `privacy`: an alternate output format to read instead of the
     /// main layout, like `portrait` (a Short), in its own frame.
     public var format: String?
+    /// With `privacy`: the `id` on the `check` events it publishes as it
+    /// reads, so the caller can follow its own check and not another one
+    /// running at the same time. The CLI sets it.
+    public var progressID: String?
 
     public init(
         from: Time? = nil, to: Time? = nil, changed: Bool? = nil, quick: Bool? = nil, cuts: Bool? = nil, listen: Bool? = nil, width: Int? = nil,
-        privacy: Bool? = nil, format: String? = nil
+        privacy: Bool? = nil, format: String? = nil, progressID: String? = nil
     ) {
         self.from = from
         self.to = to
@@ -45,6 +49,7 @@ public struct CheckRequest: ServiceCall {
         self.width = width
         self.privacy = privacy
         self.format = format
+        self.progressID = progressID
     }
 
     public init(from decoder: Decoder) throws {
@@ -58,6 +63,7 @@ public struct CheckRequest: ServiceCall {
         width = try c.decodeIfPresent(Int.self, forKey: .width)
         privacy = try c.decodeIfPresent(Bool.self, forKey: .privacy)
         format = try c.decodeIfPresent(String.self, forKey: .format)
+        progressID = try c.decodeIfPresent(String.self, forKey: .progressID)
     }
 
     public func run(on service: TandemService, context: CallContext) async throws -> CheckResult {
@@ -267,7 +273,7 @@ extension TandemService {
         let (project, revision) = coordinator.snapshot()
         let log = session.review.log
         let (ranges, note) = try checkRanges(request, project: project, log: log)
-        let work = try prepareCheck(request, project: project, ranges: ranges, note: note)
+        let work = try prepareCheck(request, project: project, ranges: ranges, note: note, author: author)
         let mode: CheckRun.Mode = request.privacy == true ? .privacy : request.listen == true ? .listen : request.cuts == true ? .cuts : request.quick == true ? .quick : .full
         let scope: CheckRun.Scope = request.changed == true ? .changed : request.from == nil && request.to == nil ? .timeline : .stretch
         let covers: [Int]
@@ -316,12 +322,12 @@ extension TandemService {
         return (QualityCheck.merge(ranges), note)
     }
 
-    private func prepareCheck(_ request: CheckRequest, project: Project, ranges: [TimeRange], note: String?) throws -> @Sendable () async throws -> CheckResult {
+    private func prepareCheck(_ request: CheckRequest, project: Project, ranges: [TimeRange], note: String?, author: String) throws -> @Sendable () async throws -> CheckResult {
         if request.privacy == true {
             if request.quick == true || request.cuts == true || request.listen == true {
                 throw ServiceError(.badRequest, "A privacy check is a check of its own: it doesn't go with quick, cuts or listen.")
             }
-            return try privacyCheck(project: project, ranges: ranges, width: request.width, format: request.format, note: note)
+            return try privacyCheck(project: project, ranges: ranges, width: request.width, format: request.format, note: note, author: author, progressID: request.progressID)
         }
         if request.format != nil {
             throw ServiceError(.badRequest, "format goes with a privacy check (--privacy --format portrait), which reads that layout; the other checks read the main one.")
@@ -516,7 +522,10 @@ extension TandemService {
     /// export renders it: the screen in a Short's top window can show text
     /// the main layout crops off. Without one, a project that has formats
     /// gets a warning naming them.
-    func privacyCheck(project: Project, ranges: [TimeRange], width requested: Int?, format: String?, note: String?) throws -> @Sendable () async throws -> CheckResult {
+    ///
+    /// It publishes `check` events as it reads, with `progressID` as their
+    /// `id` when there is one, so the CLI that asked can show how far it's got.
+    func privacyCheck(project: Project, ranges: [TimeRange], width requested: Int?, format: String?, note: String?, author: String = "agent", progressID: String? = nil) throws -> @Sendable () async throws -> CheckResult {
         let formats = project.settings.alternateFormats
         var layout: OutputFormat?
         if let format {
@@ -540,15 +549,35 @@ extension TandemService {
         let projectFolder = folder
         let notices = warnings
         let renderContext = context
+        let hub = events
         return {
             let started = Date()
+            let last = ranges.map(\.end).max() ?? .zero
+            let progress = CheckProgressPublisher(hub: hub, id: progressID, author: author, format: format, start: ranges.map(\.start).min() ?? .zero, end: last, stretches: ranges.count)
             guard !ranges.isEmpty else {
+                progress.end(.done)
                 return CheckResult(ranges: [], frames: 0, seconds: 0, problems: [], clipNames: [:], note: note, warnings: notices, privacy: true)
             }
             let reader = FrameTextReader(context: renderContext, width: width)
-            let found = try await PrivacyCheck.run(project: project, ranges: ranges, folder: projectFolder, format: format, renderedEnd: try await reader.renderedEnd()) { times, sequential in
-                try await reader.read(times, sequential: sequential)
+            let found: (problems: [CheckProblem], notes: [CheckProblem])
+            do {
+                let renderedEnd = try await reader.renderedEnd()
+                // Where it reads to, as `PrivacyCheck.run` works it out: a
+                // stretch to the project's end reads to where export ends
+                // (sooner, when sound runs on past the pictures), and one
+                // asked past it reads on as far as the pictures do.
+                let end = last > project.duration ? max(last, renderedEnd) : last == project.duration ? renderedEnd : min(last, renderedEnd)
+                // Never before where it starts: a stretch of sound alone
+                // after the pictures end has no frames to read.
+                progress.end = max(end, ranges.first?.start ?? .zero)
+                found = try await PrivacyCheck.run(project: project, ranges: ranges, folder: projectFolder, format: format, renderedEnd: renderedEnd) { times, sequential in
+                    try await reader.read(times, sequential: sequential, progress: sequential ? progress.report : nil)
+                }
+            } catch {
+                progress.end(.failed)
+                throw error
             }
+            progress.end(.done)
             var names: [String: String] = [:]
             for id in Set((found.problems + found.notes).flatMap(\.clipIDs)) {
                 guard let clip = project.clip(id) else { continue }
@@ -660,5 +689,58 @@ extension TandemService {
         case .solid: return "solid"
         case .adjustment: return "adjustment layer"
         }
+    }
+}
+
+/// Publishes a privacy check's `check` events: whenever it has read
+/// another 1% of its frames, and once at the end.
+final class CheckProgressPublisher: @unchecked Sendable {
+    private let hub: EventHub
+    private let author: String
+    private let lock = NSLock()
+    private var last: CheckProgress
+    private var step = -1
+    private let stretches: Int
+
+    /// Where the stretch it reads ends, once it knows.
+    var end: Time {
+        get { lock.withLock { last.end } }
+        set { lock.withLock { last.end = newValue } }
+    }
+
+    init(hub: EventHub, id: String?, author: String, format: String?, start: Time, end: Time, stretches: Int) {
+        self.hub = hub
+        self.author = author
+        self.stretches = stretches
+        last = CheckProgress(id: id ?? "check_" + UUID().uuidString.prefix(8).lowercased(), read: 0, frames: 0, readTo: stretches == 1 ? start : nil, start: start, end: end, format: format)
+    }
+
+    var report: @Sendable (ReadProgress) -> Void {
+        { [self] progress in
+            let event: CheckProgress? = lock.withLock {
+                last.read = progress.read
+                last.frames = progress.total
+                last.readTo = stretches == 1 ? progress.readTo : nil
+                let now = last.percent
+                guard now > step else { return nil }
+                step = now
+                return last
+            }
+            if let event { publish(event) }
+        }
+    }
+
+    func end(_ state: CheckProgress.State) {
+        let event: CheckProgress = lock.withLock {
+            last.state = state
+            if state == .done { last.read = last.frames; last.readTo = nil }
+            if stretches != 1 { last.readTo = nil }
+            return last
+        }
+        publish(event)
+    }
+
+    private func publish(_ progress: CheckProgress) {
+        hub.publish { ServiceEvent(seq: $0, kind: .check, author: author, check: progress) }
     }
 }

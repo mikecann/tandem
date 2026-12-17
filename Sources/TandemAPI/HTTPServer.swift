@@ -351,9 +351,14 @@ final class HTTPConnection: @unchecked Sendable {
     /// the server stops. Starts with a `hello` event carrying the revision.
     func stream(events: EventHub, replayAfter: Int?, revision: Int, keepAlive: TimeInterval) async {
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
-        let hello = "retry: 2000\nevent: hello\ndata: {\"revision\":\(revision),\"seq\":\(events.lastSeq)}\n\n"
+        // Listening before the hello goes out: a client can start a call
+        // as soon as it hears it (`ProjectClient.remote`), and that call's
+        // first events mustn't fall in between. The hello's number is the
+        // newest event when it subscribed: anything after it comes down
+        // this stream (a reconnect's replay can come before it, older).
+        let (stream, lastSeq) = events.subscribeCounting(replayAfter: replayAfter)
+        let hello = "retry: 2000\nevent: hello\ndata: {\"revision\":\(revision),\"seq\":\(lastSeq)}\n\n"
         write(head + hello)
-        let stream = events.subscribe(replayAfter: replayAfter)
         let task = Task { [weak self] in
             await withTaskGroup(of: Void.self) { group in
                 group.addTask {

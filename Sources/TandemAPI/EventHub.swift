@@ -11,6 +11,8 @@ public struct ServiceEvent: Codable, Equatable, Sendable {
         case jobs
         /// An export or review clip moved along (`export` holds it).
         case export
+        /// A privacy check read more of the video (`check` holds how far).
+        case check
     }
 
     /// Increases by one per event, per server process. SSE clients resume
@@ -23,6 +25,7 @@ public struct ServiceEvent: Codable, Equatable, Sendable {
     public var author: String?
     public var jobs: [JobStatus]?
     public var export: ExportJob?
+    public var check: CheckProgress?
 
     public init(
         seq: Int,
@@ -32,7 +35,8 @@ public struct ServiceEvent: Codable, Equatable, Sendable {
         label: String? = nil,
         author: String? = nil,
         jobs: [JobStatus]? = nil,
-        export: ExportJob? = nil
+        export: ExportJob? = nil,
+        check: CheckProgress? = nil
     ) {
         self.seq = seq
         self.kind = kind
@@ -42,13 +46,14 @@ public struct ServiceEvent: Codable, Equatable, Sendable {
         self.author = author
         self.jobs = jobs
         self.export = export
+        self.check = check
     }
 
     /// True for events that change the project.
     public var isChange: Bool {
         switch kind {
         case .edit, .undo, .redo, .reload: return true
-        case .jobs, .export: return false
+        case .jobs, .export, .check: return false
         }
     }
 }
@@ -74,6 +79,53 @@ public struct ExportJob: Codable, Equatable, Sendable {
     }
 }
 
+/// How far a running `check --privacy` has read. It's one long request
+/// (over half an hour for 17 minutes of 4K), so the CLI follows these to
+/// show it's still going, and to say how far it got if it's cut off.
+public struct CheckProgress: Codable, Equatable, Sendable {
+    public enum State: String, Codable, Sendable { case running, done, failed }
+
+    /// The request's `progressID`, or one the check made up.
+    public var id: String
+    /// Output frames read so far, of `frames`.
+    public var read: Int
+    public var frames: Int
+    /// Every frame before this has been read; nil once all have, and
+    /// when it reads more than one stretch (`--changed`), where the time
+    /// between them isn't read at all.
+    public var readTo: Time?
+    /// The start and end of what it's reading.
+    public var start: Time
+    public var end: Time
+    /// The alternate format it's reading, if not the main layout.
+    public var format: String?
+    public var state: State
+
+    public init(id: String, read: Int, frames: Int, readTo: Time?, start: Time, end: Time, format: String? = nil, state: State = .running) {
+        self.id = id
+        self.read = read
+        self.frames = frames
+        self.readTo = readTo
+        self.start = start
+        self.end = end
+        self.format = format
+        self.state = state
+    }
+
+    /// How much it has read, 0 to 1: 0 until it knows how many frames.
+    public var fraction: Double {
+        guard frames > 0 else { return state == .done ? 1 : 0 }
+        return min(1, Double(read) / Double(frames))
+    }
+
+    /// Whole percent read, rounded down: in integers, as 29 of 100 is
+    /// 28.999... as a fraction.
+    public var percent: Int {
+        guard frames > 0 else { return state == .done ? 100 : 0 }
+        return min(100, max(0, read) * 100 / frames)
+    }
+}
+
 /// Fans service events out to watchers and keeps the recent ones so a
 /// watcher that reconnects can catch up.
 public final class EventHub: @unchecked Sendable {
@@ -85,6 +137,7 @@ public final class EventHub: @unchecked Sendable {
     private let changeCapacity = 200
     private var nextSeq = 1
     private var subscribers: [UUID: AsyncStream<ServiceEvent>.Continuation] = [:]
+    private var observers: [UUID: @Sendable (ServiceEvent) -> Void] = [:]
     private let capacity: Int
 
     public init(capacity: Int = 500) {
@@ -118,10 +171,28 @@ public final class EventHub: @unchecked Sendable {
             changes.append(event)
             if changes.count > changeCapacity { changes.removeFirst(changes.count - changeCapacity) }
         }
-        let targets = Array(subscribers.values)
+        // Handed to the streams in order of their numbers: a client that
+        // reconnects asks for what came after the last one it saw, so one
+        // overtaking another would be lost.
+        for continuation in subscribers.values { continuation.yield(event) }
+        for observer in observers.values { observer(event) }
         lock.unlock()
-        for continuation in targets { continuation.yield(event) }
         return event
+    }
+
+    /// Calls `handler` with each event from now on, in order, until the
+    /// function it returns is called; once that returns it's called no more.
+    /// Unlike a stream, nothing is still waiting to be handed over then, so
+    /// a headless check's caller hears all of its progress. It's called
+    /// under the hub's lock, on the thread that publishes: hand the event
+    /// on (to a queue) rather than blocking or publishing there.
+    public func observe(_ handler: @escaping @Sendable (ServiceEvent) -> Void) -> @Sendable () -> Void {
+        let id = UUID()
+        lock.withLock { observers[id] = handler }
+        return { [weak self] in
+            guard let self else { return }
+            self.lock.withLock { _ = self.observers.removeValue(forKey: id) }
+        }
     }
 
     /// Recent edits, undos, redos and reloads, oldest first.
@@ -142,13 +213,21 @@ public final class EventHub: @unchecked Sendable {
     /// than `replayAfter` (when given). The stream ends when the consumer
     /// stops iterating or `finishAll` is called.
     public func subscribe(replayAfter: Int? = nil) -> AsyncStream<ServiceEvent> {
+        subscribeCounting(replayAfter: replayAfter).stream
+    }
+
+    /// `subscribe`, with the newest event's number when it started: every
+    /// event after that one is in the stream.
+    public func subscribeCounting(replayAfter: Int? = nil) -> (stream: AsyncStream<ServiceEvent>, lastSeq: Int) {
         let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1000)) { continuation in
+        var lastSeq = 0
+        let stream = AsyncStream(bufferingPolicy: .bufferingNewest(1000)) { continuation in
             lock.lock()
             if let replayAfter {
                 for event in buffer where event.seq > replayAfter { continuation.yield(event) }
             }
             subscribers[id] = continuation
+            lastSeq = nextSeq - 1
             lock.unlock()
             continuation.onTermination = { [weak self] _ in
                 guard let self else { return }
@@ -157,6 +236,7 @@ public final class EventHub: @unchecked Sendable {
                 self.lock.unlock()
             }
         }
+        return (stream, lastSeq)
     }
 
     /// Ends every subscriber's stream, for shutdown.

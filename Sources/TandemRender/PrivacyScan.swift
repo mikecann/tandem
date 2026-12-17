@@ -52,6 +52,59 @@ public struct ReadFrame: Equatable, Sendable {
     }
 }
 
+/// How far a sequential `FrameTextReader.read` has got.
+public struct ReadProgress: Equatable, Sendable {
+    /// Frames read so far, of `total`.
+    public var read: Int
+    public var total: Int
+    /// Every frame asked for before this time has been read (pieces finish
+    /// a few at once, not quite in order); nil once they all have.
+    public var readTo: Time?
+
+    public init(read: Int, total: Int, readTo: Time?) {
+        self.read = read
+        self.total = total
+        self.readTo = readTo
+    }
+}
+
+/// Counts a sequential read's pieces as they finish.
+final class ReadTally: @unchecked Sendable {
+    private let lock = NSLock()
+    private let pieces: [[Time]]
+    private let report: @Sendable (ReadProgress) -> Void
+    private var done: Set<Int> = []
+    /// Pieces that came back whole: only these move the read-to time on.
+    private var whole: Set<Int> = []
+    private var read = 0
+    private let total: Int
+
+    init(pieces: [[Time]], report: @escaping @Sendable (ReadProgress) -> Void) {
+        self.pieces = pieces
+        self.report = report
+        total = pieces.reduce(0) { $0 + $1.count }
+    }
+
+    /// Reports nothing read yet, with how many frames there are to read.
+    func start() {
+        lock.withLock { report(ReadProgress(read: 0, total: total, readTo: pieces.first?.first)) }
+    }
+
+    /// Reports under the lock, so the reports come in order. `count` is
+    /// how many frames of the piece came back: a reader that stopped short
+    /// hasn't read the rest, and the read fails over them later, so the
+    /// read-to time stays at that piece.
+    func finished(_ index: Int, count: Int? = nil) {
+        lock.withLock {
+            let got = max(0, min(count ?? pieces[index].count, pieces[index].count))
+            if done.insert(index).inserted { read += got }
+            if got == pieces[index].count { whole.insert(index) }
+            let waiting = pieces.indices.first { !whole.contains($0) }
+            report(ReadProgress(read: read, total: total, readTo: waiting.flatMap { pieces[$0].first }))
+        }
+    }
+}
+
 /// Renders frames of the timeline as export does (the blurs in place,
 /// whatever scrolls past them) and reads them on this Mac with Vision.
 public final class FrameTextReader: @unchecked Sendable {
@@ -157,7 +210,11 @@ public final class FrameTextReader: @unchecked Sendable {
     /// ones asked for: far faster than seeking to each in a 4K screen
     /// recording (5 s of video a second against 0.2). Otherwise each is a
     /// seek, for the few frames that find an edge.
-    public func read(_ times: [Time], sequential: Bool) async throws -> [ReadFrame] {
+    ///
+    /// `progress` hears how far a sequential read has got as each piece
+    /// finishes: a whole film's read is one call that takes over half an
+    /// hour on 17 minutes of 4K (Sammy cam, 26 Nov 2026).
+    public func read(_ times: [Time], sequential: Bool, progress: (@Sendable (ReadProgress) -> Void)? = nil) async throws -> [ReadFrame] {
         guard sequential else {
             var frames: [ReadFrame] = []
             var last: [UInt8]?
@@ -173,21 +230,25 @@ public final class FrameTextReader: @unchecked Sendable {
         guard !tracks.isEmpty else { return [] }
         // Pieces of up to 10 s, a few read at once like check's scan: most of
         // the time is Vision reading a frame full of text, about a second.
-        var pieces: [[Time]] = []
+        var grouped: [[Time]] = []
         for time in times.sorted() {
-            if let first = pieces.last?.first, let last = pieces.last?.last, time - first < Time(seconds: 10), time - last < Time(seconds: 2) {
-                pieces[pieces.count - 1].append(time)
+            if let first = grouped.last?.first, let last = grouped.last?.last, time - first < Time(seconds: 10), time - last < Time(seconds: 2) {
+                grouped[grouped.count - 1].append(time)
             } else {
-                pieces.append([time])
+                grouped.append([time])
             }
         }
+        let pieces = grouped
         let source = Unchecked((built: built, tracks: tracks))
         let ranges = pieces.map { TimeRange(start: $0.first!, end: $0.last!) }
-        let byStart = Dictionary(zip(ranges.map(\.start.flicks), pieces), uniquingKeysWith: { a, _ in a })
+        let byStart = Dictionary(zip(ranges.map(\.start.flicks), pieces.indices), uniquingKeysWith: { a, _ in a })
+        let tally = progress.map { ReadTally(pieces: pieces, report: $0) }
+        tally?.start()
         let frames = try await FrameScanner.inParallel(ranges, limit: 4) { [self] range in
             try Task.checkCancellation()
-            let wanted = byStart[range.start.flicks] ?? []
-            return try await withCheckedThrowingContinuation { continuation in
+            let index = byStart[range.start.flicks]
+            let wanted = index.map { pieces[$0] } ?? []
+            let read: [ReadFrame] = try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .utility).async {
                     do {
                         continuation.resume(returning: try self.readNow(source.value.built, tracks: source.value.tracks, wanted: wanted))
@@ -196,6 +257,8 @@ public final class FrameTextReader: @unchecked Sendable {
                     }
                 }
             }
+            if let index { tally?.finished(index, count: read.count) }
+            return read
         }
         return frames
     }

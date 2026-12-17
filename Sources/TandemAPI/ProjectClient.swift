@@ -289,7 +289,7 @@ public final class ProjectClient: @unchecked Sendable {
                 }
             } else {
                 do {
-                    guard call.needsAnalysis else { return try await runHeadless(call) }
+                    guard call.needsAnalysis else { return try await runHeadless(call, onEvent: onEvent) }
                     if let result = try await runHosting(call, onEvent: onEvent) { return result }
                     // The app asked for the project: wait there for what's
                     // left, giving it time to open the project first.
@@ -309,11 +309,44 @@ public final class ProjectClient: @unchecked Sendable {
     private func remote<C: ServiceCall>(_ call: C, port: Int, token: String, onEvent: (@Sendable (ServiceEvent) -> Void)?) async throws -> C.Result {
         let client = TandemHTTPClient(port: port, token: token, author: author)
         guard let onEvent else { return try await client.call(call) }
-        let follower = Task {
-            for try await event in client.events() { onEvent(event) }
+        let cursor = EventCursor()
+        let follower = Task { await Self.follow(client, cursor: cursor, onEvent: onEvent) }
+        // The call's first events can come within milliseconds (a short
+        // privacy check's), so start it once the server is listening for
+        // us, or has turned us away, or after a couple of seconds.
+        let waitUntil = Date().addingTimeInterval(2)
+        while !cursor.isOpen, !cursor.failedToOpen, Date() < waitUntil {
+            do { try await Task.sleep(nanoseconds: 10_000_000) } catch {
+                follower.cancel()
+                throw error
+            }
         }
-        defer { follower.cancel() }
-        return try await client.call(call)
+        let result: Result<C.Result, Error>
+        do { result = .success(try await client.call(call)) } catch { result = .failure(error) }
+        // The answer and the events come on different connections, so the
+        // last events can still be on their way: let them in until the
+        // stream goes quiet (briefly), then stop following, so nothing is
+        // handed over after this returns.
+        await cursor.settle(quietFor: 0.1, atMost: 0.5)
+        follower.cancel()
+        await follower.value
+        return try result.get()
+    }
+
+    /// Hands the owner's events to `onEvent` until cancelled. A call can
+    /// run for half an hour, so when the stream drops it opens it again,
+    /// asking for what it missed.
+    private static func follow(_ client: TandemHTTPClient, cursor: EventCursor, onEvent: @escaping @Sendable (ServiceEvent) -> Void) async {
+        while !Task.isCancelled {
+            do {
+                for try await event in client.events(after: cursor.seq, onOpen: { cursor.open(at: $0) }) {
+                    cursor.saw(event.seq)
+                    onEvent(event)
+                }
+            } catch {}
+            cursor.dropped()
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
     }
 
     /// With nothing holding the project, a call that waits on background
@@ -401,18 +434,37 @@ public final class ProjectClient: @unchecked Sendable {
         }
     }
 
-    private func runHeadless<C: ServiceCall>(_ call: C) async throws -> C.Result {
+    /// `onEvent` gets the service's events while the call runs (a privacy
+    /// check's progress), as it would from the app.
+    private func runHeadless<C: ServiceCall>(_ call: C, onEvent: (@Sendable (ServiceEvent) -> Void)? = nil) async throws -> C.Result {
         let context = CallContext(author: author)
         if let deferred = call as? any DeferredServiceCall {
-            let work = try HeadlessPool.shared.with(projectURL, analysis: analysis, renderer: renderer, fontInstaller: fontInstaller) { service in
-                try Self.prepare(deferred, on: service, context: context)
+            let (work, events) = try HeadlessPool.shared.with(projectURL, analysis: analysis, renderer: renderer, fontInstaller: fontInstaller) { service in
+                (try Self.prepare(deferred, on: service, context: context), service.events)
             }
-            // The project is closed again while the render runs.
+            // The project is closed again while the render runs; its events
+            // still reach whoever observes them.
+            let stop = onEvent.map { Self.observe(events, $0) }
+            defer { stop?() }
             return try await work() as! C.Result
         }
         let service = try HeadlessPool.shared.acquire(projectURL, analysis: analysis, renderer: renderer, fontInstaller: fontInstaller)
         defer { HeadlessPool.shared.release(projectURL) }
+        let stop = onEvent.map { Self.observe(service.events, $0) }
+        defer { stop?() }
         return try await call.run(on: service, context: context)
+    }
+
+    /// Hands `events` to `onEvent` in order on a queue of their own, so a
+    /// slow `onEvent` (stderr to a full pipe) never holds up the work
+    /// publishing them. Stopping waits for the ones already published.
+    static func observe(_ events: EventHub, _ onEvent: @escaping @Sendable (ServiceEvent) -> Void) -> @Sendable () -> Void {
+        let queue = DispatchQueue(label: "tandem.call-events")
+        let stop = events.observe { event in queue.async { onEvent(event) } }
+        return {
+            stop()
+            queue.sync {}
+        }
     }
 
     private static func prepare<D: DeferredServiceCall>(_ call: D, on service: TandemService, context: CallContext) throws -> @Sendable () async throws -> Any {
@@ -495,6 +547,54 @@ public final class ProjectClient: @unchecked Sendable {
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+/// Where an event stream got to, so a stream opened again asks for what
+/// it missed.
+final class EventCursor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var last: Int?
+
+    private var drops = 0
+    private var lastSeen = Date()
+
+    var isOpen: Bool { lock.withLock { opened } }
+    /// The stream failed twice before the server said hello (a second
+    /// try a second later, past a passing blip): it isn't listening, so
+    /// there's nothing to wait for.
+    var failedToOpen: Bool { lock.withLock { !opened && drops > 1 } }
+    var seq: Int? { lock.withLock { last } }
+
+    func dropped() { lock.withLock { drops += 1 } }
+
+    /// Waits until no event has come for `quiet` seconds from now, or for
+    /// `most` seconds at most. Nothing to wait for if it never opened.
+    func settle(quietFor quiet: TimeInterval, atMost most: TimeInterval) async {
+        let start = Date()
+        let until = start.addingTimeInterval(most)
+        while Date() < until, lock.withLock({ opened && Date().timeIntervalSince(max(lastSeen, start)) < quiet }) {
+            // Cancelled, the sleep returns at once: don't spin.
+            guard (try? await Task.sleep(nanoseconds: 10_000_000)) != nil else { return }
+        }
+    }
+
+    /// The server's newest event when it said hello: the first time, it's
+    /// where this stream starts. A server that started again (a new app)
+    /// counts from 1, so after that its events are all new.
+    func open(at seq: Int?) {
+        lock.withLock {
+            if !opened { last = seq }
+            opened = true
+        }
+    }
+
+    func saw(_ seq: Int) {
+        lock.withLock {
+            last = seq
+            lastSeen = Date()
         }
     }
 }

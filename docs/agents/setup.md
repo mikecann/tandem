@@ -274,8 +274,8 @@ curl -s -N -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/v1/watch"
 - `POST /v1/<operation>` with the same JSON the MCP tool takes. Operations
   without parameters also answer `GET`.
 - `GET /v1/watch` streams server-sent events (`edit`, `undo`, `redo`,
-  `reload`, `jobs`, `export`). Send `Last-Event-ID` to catch up after a
-  reconnect.
+  `reload`, `jobs`, `export`, and `check` for how far a privacy check has
+  read). Send `Last-Event-ID` to catch up after a reconnect.
 - `GET /v1/schema` returns the edit batch JSON schema. `GET /v1/health`
   needs no token. `POST /v1/release` asks `tandem serve` to save and quit
   (the app refuses it).
