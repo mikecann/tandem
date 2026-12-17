@@ -61,6 +61,13 @@ public final class FrameTextReader: @unchecked Sendable {
     private let lock = NSLock()
     private var readCount = 0
     private var built: Task<BuiltComposition, Error>?
+    /// Where Vision reads this check's frames: a `tandem` of its own
+    /// (`TextReaderProcess`), started with the first frame and ended with
+    /// this reader. Nil where there's no `tandem` to start (a test runner),
+    /// or it wouldn't start, and this process reads them.
+    private let helperLock = NSLock()
+    private var helperStarted = false
+    private var helper: TextReaderProcess?
 
     /// `width` is how wide frames are rendered to be read: 1920 reads the
     /// text a viewer of a 1080p video could.
@@ -78,6 +85,16 @@ public final class FrameTextReader: @unchecked Sendable {
 
     /// How many frames Vision has read (frames like the one before aren't).
     public var framesRead: Int { lock.withLock { readCount } }
+
+    private func textReader() -> TextReaderProcess? {
+        helperLock.withLock {
+            if !helperStarted {
+                helperStarted = true
+                helper = TextReaderProcess.start()
+            }
+            return helper
+        }
+    }
 
     /// The frames at `times`. `sequential` reads them in one pass through
     /// the timeline, as export does, decoding every frame and reading the
@@ -241,7 +258,8 @@ public final class FrameTextReader: @unchecked Sendable {
             frame.time = time
             return frame
         }
-        let frame = Self.recognise(image, at: time)
+        // In the helper, or here when there's none or it has gone.
+        let frame = textReader()?.read(image, at: time) ?? Self.recognise(image, at: time)
         last = thumbnail
         lastFrame = frame
         lock.withLock { readCount += 1 }
