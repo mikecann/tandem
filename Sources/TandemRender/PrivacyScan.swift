@@ -61,6 +61,18 @@ public final class FrameTextReader: @unchecked Sendable {
     private let lock = NSLock()
     private var readCount = 0
     private var built: Task<BuiltComposition, Error>?
+    /// Where Vision reads this check's frames: a `tandem` of its own
+    /// (`TextReaderProcess`), started with the first frame and ended with
+    /// this reader. This process reads them where there's no `tandem` to
+    /// start (a test runner), or helpers keep failing.
+    private let helperLock = NSLock()
+    private var helper: TextReaderProcess?
+    private var helperFrames = 0
+    private var helperFailures = 0
+    private var noHelper = false
+    /// A fresh helper after this many frames, so a long check never builds
+    /// up what the app had when Vision broke in it (about 30,000 frames).
+    static let framesPerHelper = 5_000
 
     /// `width` is how wide frames are rendered to be read: 1920 reads the
     /// text a viewer of a 1080p video could.
@@ -78,6 +90,67 @@ public final class FrameTextReader: @unchecked Sendable {
 
     /// How many frames Vision has read (frames like the one before aren't).
     public var framesRead: Int { lock.withLock { readCount } }
+
+    /// What Vision reads on `image`: in a helper, then in a fresh one if
+    /// that one died, didn't start or Vision failed in it (three goes at
+    /// most, as `textReader` allows three failures), then here.
+    private func readText(_ image: CGImage, at time: Time) -> ReadFrame {
+        var failed: ReadFrame?
+        for _ in 0..<3 {
+            // Nil once there are no helpers left to try, which is quick.
+            guard let helper = textReader() else { continue }
+            guard let frame = helper.read(image, at: time) else {
+                if helper.timedOut { break }
+                continue
+            }
+            if frame.recognitionError == nil {
+                helperRead()
+                return frame
+            }
+            // As it failed in the app: a fresh one, for this frame and the rest.
+            helper.retire()
+            failed = frame
+        }
+        let here = Self.recognise(image, at: time)
+        return here.recognitionError == nil ? here : failed ?? here
+    }
+
+    /// A helper read a frame: what failed before is behind it, so a check
+    /// that has to replace a helper now and then keeps using them.
+    private func helperRead() {
+        helperLock.withLock { helperFailures = 0 }
+    }
+
+    /// The helper to send the next frame to, a fresh one when the last
+    /// has read its share or gone wrong, or nil for this process to read it.
+    private func textReader() -> TextReaderProcess? {
+        helperLock.withLock {
+            if noHelper { return nil }
+            if let current = helper {
+                if current.isGone {
+                    helperFailures += 1
+                } else if helperFrames < Self.framesPerHelper {
+                    helperFrames += 1
+                    return current
+                }
+                // Frames in it still come back to their callers, then it ends.
+                helper = nil
+            }
+            guard helperFailures < 3 else {
+                noHelper = true
+                return nil
+            }
+            // Nil with no tandem to start (a test runner), or one that didn't
+            // come up: that counts against it too.
+            guard let fresh = TextReaderProcess.start() else {
+                helperFailures += 1
+                return nil
+            }
+            helper = fresh
+            helperFrames = 1
+            return fresh
+        }
+    }
 
     /// The frames at `times`. `sequential` reads them in one pass through
     /// the timeline, as export does, decoding every frame and reading the
@@ -215,7 +288,12 @@ public final class FrameTextReader: @unchecked Sendable {
             let inputEvidence = FramePrivacyEvidence.read(pixels)
             while next < wanted.count, time == onFrame(wanted[next]) {
                 if image == nil { image = Self.cgImage(pixels) }
-                if let image { frames.append(annotated(read(image, at: wanted[next], last: &lastThumbnail, lastFrame: &lastFrame), with: inputEvidence, at: time)) }
+                if let image {
+                    // Vision's time isn't AVFoundation stalling: the helper
+                    // has its own limit (`TextReaderProcess.frameTimeout`).
+                    let read = watch.paused { self.read(image, at: wanted[next], last: &lastThumbnail, lastFrame: &lastFrame) }
+                    frames.append(annotated(read, with: inputEvidence, at: time))
+                }
                 next += 1
             }
         }
@@ -241,7 +319,7 @@ public final class FrameTextReader: @unchecked Sendable {
             frame.time = time
             return frame
         }
-        let frame = Self.recognise(image, at: time)
+        let frame = readText(image, at: time)
         last = thumbnail
         lastFrame = frame
         lock.withLock { readCount += 1 }
@@ -257,11 +335,16 @@ public final class FrameTextReader: @unchecked Sendable {
 
     /// Vision's text model runs on the Neural Engine only, and in a long-running
     /// process that can stop loading for good: Tandem's app, open since the
-    /// morning, failed every frame from 10:07 on 17 Dec 2026 (E5RT "Code: 13"
+    /// morning, failed every frame from 10:50 on 17 Dec 2026 (E5RT "Code: 13"
     /// in the log) while `tandem` on its own read the same frames, so every
     /// privacy check through the app failed. The CPU reads the same text,
     /// slower. Once the Neural Engine has failed, this process stays on the
     /// CPU rather than failing a try on every frame.
+    ///
+    /// It may not save a process in that state: with every stage it can set
+    /// on the CPU, Vision's text recognition still loads Neural Engine
+    /// programs (checked on macOS 26C62). So privacy checks read their text in
+    /// a fresh process (`TextReaderProcess`), and this is for when they can't.
     final class ComputeFallback: @unchecked Sendable {
         static let shared = ComputeFallback()
         private let lock = NSLock()

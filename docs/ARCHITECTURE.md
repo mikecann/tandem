@@ -226,6 +226,14 @@ but withhold an automatic fix when its source is uncertain. Built-in grades
 preserve attribution on opaque pictures.
 Spatial/custom adjustment effects retain findings without automatic fixes.
 The privacy reader collects input evidence from each actual composed frame.
+It renders frames in the process serving the project, but Vision reads their
+text in a `tandem _read-text` started for that check (`TextReaderProcess`), and
+a fresh one every 5,000 frames: a long-running app can lose Vision's Neural
+Engine model for good, and a fresh process hasn't. A helper that dies, stalls,
+answers out of step or reports a Vision error is replaced. The serving process
+reads the text itself when there's no `tandem` beside it (a test runner), when
+the helper is from another protocol version, when a frame stalls a helper, or
+after three helpers in a row fail.
 Only a successfully drawn video input with a known opaque loaded format can
 receive an automatic source fix; project alpha flags cannot prove opacity.
 Alpha-capable/unknown formats retain findings without a speculative fix.

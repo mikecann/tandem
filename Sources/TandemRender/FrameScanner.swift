@@ -267,7 +267,8 @@ public enum FrameScanner {
 }
 
 /// Calls `onStall` once if `noteProgress` isn't called for `limit` seconds,
-/// for a blocking read that has no timeout of its own.
+/// for a blocking read that has no timeout of its own. Time inside
+/// `paused(_:)` doesn't count, and the wait starts again after it.
 final class StallWatch: @unchecked Sendable {
     private let lock = NSLock()
     private let limit: TimeInterval
@@ -275,6 +276,7 @@ final class StallWatch: @unchecked Sendable {
     private let timer: any DispatchSourceTimer
     private var last = Date()
     private var fired = false
+    private var pauses = 0
 
     init(limit: TimeInterval, onStall: @escaping @Sendable () -> Void) {
         self.limit = limit
@@ -292,11 +294,25 @@ final class StallWatch: @unchecked Sendable {
 
     func noteProgress() { lock.withLock { last = Date() } }
 
+    /// Runs `body` without counting its time against the reader: work of
+    /// the caller's own between frames, like reading a frame's text, which
+    /// a fresh install's first frame takes 30 to 40 s over.
+    func paused<T>(_ body: () throws -> T) rethrows -> T {
+        lock.withLock { pauses += 1 }
+        defer {
+            lock.withLock {
+                pauses -= 1
+                last = Date()
+            }
+        }
+        return try body()
+    }
+
     func stop() { timer.cancel() }
 
     func tick(at now: Date = Date()) {
         let due: Bool = lock.withLock {
-            guard !fired, now.timeIntervalSince(last) >= limit else { return false }
+            guard !fired, pauses == 0, now.timeIntervalSince(last) >= limit else { return false }
             fired = true
             return true
         }
