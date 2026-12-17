@@ -306,6 +306,11 @@ public final class FrameTextReader: @unchecked Sendable {
     /// privacy check through the app failed. The CPU reads the same text,
     /// slower. Once the Neural Engine has failed, this process stays on the
     /// CPU rather than failing a try on every frame.
+    ///
+    /// It may not save a process in that state: with every stage it can set
+    /// on the CPU, Vision's text recognition still loads Neural Engine
+    /// programs (checked on macOS 26C62). So privacy checks read their text in
+    /// a fresh process (`TextReaderProcess`), and this is for when they can't.
     final class ComputeFallback: @unchecked Sendable {
         static let shared = ComputeFallback()
         private let lock = NSLock()
