@@ -566,7 +566,10 @@ extension TandemService {
                 // stretch to the project's end reads to where export ends
                 // (sooner, when sound runs on past the pictures), and one
                 // asked past it reads on as far as the pictures do.
-                progress.end = last > project.duration ? max(last, renderedEnd) : last == project.duration ? renderedEnd : min(last, renderedEnd)
+                let end = last > project.duration ? max(last, renderedEnd) : last == project.duration ? renderedEnd : min(last, renderedEnd)
+                // Never before where it starts: a stretch of sound alone
+                // after the pictures end has no frames to read.
+                progress.end = max(end, ranges.first?.start ?? .zero)
                 found = try await PrivacyCheck.run(project: project, ranges: ranges, folder: projectFolder, format: format, renderedEnd: renderedEnd) { times, sequential in
                     try await reader.read(times, sequential: sequential, progress: sequential ? progress.report : nil)
                 }

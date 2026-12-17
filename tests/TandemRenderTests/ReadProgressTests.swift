@@ -33,6 +33,8 @@ final class ReadProgressTests: XCTestCase {
         tally.finished(0, count: 1)
         tally.finished(1, count: 5)
         XCTAssertEqual(reports.value.map(\.read), [0, 1, 2])
+        // It never read 1 s and 2 s, so it can't say it read up to 10 s.
+        XCTAssertEqual(reports.value.map(\.readTo), [t(0), t(0), t(0)])
     }
 }
 

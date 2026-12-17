@@ -74,6 +74,8 @@ final class ReadTally: @unchecked Sendable {
     private let pieces: [[Time]]
     private let report: @Sendable (ReadProgress) -> Void
     private var done: Set<Int> = []
+    /// Pieces that came back whole: only these move the read-to time on.
+    private var whole: Set<Int> = []
     private var read = 0
     private let total: Int
 
@@ -90,11 +92,14 @@ final class ReadTally: @unchecked Sendable {
 
     /// Reports under the lock, so the reports come in order. `count` is
     /// how many frames of the piece came back: a reader that stopped short
-    /// hasn't read the rest, and the read fails over them later.
+    /// hasn't read the rest, and the read fails over them later, so the
+    /// read-to time stays at that piece.
     func finished(_ index: Int, count: Int? = nil) {
         lock.withLock {
-            if done.insert(index).inserted { read += min(count ?? pieces[index].count, pieces[index].count) }
-            let waiting = pieces.indices.first { !done.contains($0) }
+            let got = max(0, min(count ?? pieces[index].count, pieces[index].count))
+            if done.insert(index).inserted { read += got }
+            if got == pieces[index].count { whole.insert(index) }
+            let waiting = pieces.indices.first { !whole.contains($0) }
             report(ReadProgress(read: read, total: total, readTo: waiting.flatMap { pieces[$0].first }))
         }
     }

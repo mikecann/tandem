@@ -175,16 +175,17 @@ public final class EventHub: @unchecked Sendable {
         // reconnects asks for what came after the last one it saw, so one
         // overtaking another would be lost.
         for continuation in subscribers.values { continuation.yield(event) }
-        let watching = Array(observers.values)
+        for observer in observers.values { observer(event) }
         lock.unlock()
-        for observer in watching { observer(event) }
         return event
     }
 
-    /// Calls `handler` with each event from now on, on the thread that
-    /// publishes it, until the function it returns is called. Unlike a
-    /// stream, nothing is still waiting to be handed over once that returns,
-    /// so a headless check's caller hears all of its progress.
+    /// Calls `handler` with each event from now on, in order, until the
+    /// function it returns is called; once that returns it's called no more.
+    /// Unlike a stream, nothing is still waiting to be handed over then, so
+    /// a headless check's caller hears all of its progress. It's called
+    /// under the hub's lock, on the thread that publishes: hand the event
+    /// on (to a queue) rather than blocking or publishing there.
     public func observe(_ handler: @escaping @Sendable (ServiceEvent) -> Void) -> @Sendable () -> Void {
         let id = UUID()
         lock.withLock { observers[id] = handler }

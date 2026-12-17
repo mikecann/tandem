@@ -37,6 +37,9 @@ public final class CheckFollower: @unchecked Sendable {
     public func explain(_ error: Error) -> Error {
         guard let error = error as? ServiceError, error.code == ServiceError.Code.interrupted.rawValue,
               let progress = lock.withLock({ latest }) else { return error }
+        if progress.state == .done {
+            return ServiceError(.interrupted, "The privacy check finished reading, but the Tandem API stopped answering before it sent what it found. Run it again to see the result.")
+        }
         return ServiceError(.interrupted, "The Tandem API stopped answering before the privacy check finished: \(Self.reach(progress)). It only reports what it found at the end, so run it again, or in sections with --from and --to.")
     }
 

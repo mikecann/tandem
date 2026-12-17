@@ -316,7 +316,10 @@ public final class ProjectClient: @unchecked Sendable {
         // us, or has turned us away, or after a couple of seconds.
         let waitUntil = Date().addingTimeInterval(2)
         while !cursor.isOpen, !cursor.failedToOpen, Date() < waitUntil {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            do { try await Task.sleep(nanoseconds: 10_000_000) } catch {
+                follower.cancel()
+                throw error
+            }
         }
         let result: Result<C.Result, Error>
         do { result = .success(try await client.call(call)) } catch { result = .failure(error) }
@@ -572,7 +575,8 @@ final class EventCursor: @unchecked Sendable {
         let start = Date()
         let until = start.addingTimeInterval(most)
         while Date() < until, lock.withLock({ opened && Date().timeIntervalSince(max(lastSeen, start)) < quiet }) {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            // Cancelled, the sleep returns at once: don't spin.
+            guard (try? await Task.sleep(nanoseconds: 10_000_000)) != nil else { return }
         }
     }
 

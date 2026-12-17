@@ -84,6 +84,10 @@ final class CheckProgressTests: XCTestCase {
         XCTAssertEqual(explained?.code, ServiceError.Code.interrupted.rawValue)
         XCTAssertTrue(explained?.message.contains("read 54% (16200 of 30000 frames), every frame to 9:00 of 16:40") == true, explained?.message ?? "")
         XCTAssertFalse(explained?.message.contains("If this was an edit") == true)
+        // It finished reading and only the answer was lost.
+        _ = follower.lines(for: progress("check_a", read: 30_000, readTo: nil, state: .done))
+        let lost = follower.explain(dropped) as? ServiceError
+        XCTAssertTrue(lost?.message.contains("finished reading") == true, lost?.message ?? "")
         // Anything else is left alone.
         let refused = ServiceError(.badRequest, "width is 640 to 3840 pixels for a privacy check.")
         XCTAssertEqual(follower.explain(refused) as? ServiceError, refused)
