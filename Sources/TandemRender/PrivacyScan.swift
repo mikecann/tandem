@@ -88,10 +88,12 @@ final class ReadTally: @unchecked Sendable {
         lock.withLock { report(ReadProgress(read: 0, total: total, readTo: pieces.first?.first)) }
     }
 
-    /// Reports under the lock, so the reports come in order.
-    func finished(_ index: Int) {
+    /// Reports under the lock, so the reports come in order. `count` is
+    /// how many frames of the piece came back: a reader that stopped short
+    /// hasn't read the rest, and the read fails over them later.
+    func finished(_ index: Int, count: Int? = nil) {
         lock.withLock {
-            if done.insert(index).inserted { read += pieces[index].count }
+            if done.insert(index).inserted { read += min(count ?? pieces[index].count, pieces[index].count) }
             let waiting = pieces.indices.first { !done.contains($0) }
             report(ReadProgress(read: read, total: total, readTo: waiting.flatMap { pieces[$0].first }))
         }
@@ -250,7 +252,7 @@ public final class FrameTextReader: @unchecked Sendable {
                     }
                 }
             }
-            if let index { tally?.finished(index) }
+            if let index { tally?.finished(index, count: read.count) }
             return read
         }
         return frames

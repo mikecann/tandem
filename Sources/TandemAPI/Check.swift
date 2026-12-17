@@ -552,17 +552,21 @@ extension TandemService {
         let hub = events
         return {
             let started = Date()
+            let last = ranges.map(\.end).max() ?? .zero
+            let progress = CheckProgressPublisher(hub: hub, id: progressID, author: author, format: format, start: ranges.map(\.start).min() ?? .zero, end: last, stretches: ranges.count)
             guard !ranges.isEmpty else {
+                progress.end(.done)
                 return CheckResult(ranges: [], frames: 0, seconds: 0, problems: [], clipNames: [:], note: note, warnings: notices, privacy: true)
             }
             let reader = FrameTextReader(context: renderContext, width: width)
-            let renderedEnd = try await reader.renderedEnd()
-            // A stretch to the project's end reads on to where export ends.
-            let last = ranges.map(\.end).max()!
-            let end = last >= project.duration ? max(last, renderedEnd) : last
-            let progress = CheckProgressPublisher(hub: hub, id: progressID, author: author, format: format, start: ranges.map(\.start).min()!, end: end, stretches: ranges.count)
             let found: (problems: [CheckProblem], notes: [CheckProblem])
             do {
+                let renderedEnd = try await reader.renderedEnd()
+                // Where it reads to, as `PrivacyCheck.run` works it out: a
+                // stretch to the project's end reads to where export ends
+                // (sooner, when sound runs on past the pictures), and one
+                // asked past it reads on as far as the pictures do.
+                progress.end = last > project.duration ? max(last, renderedEnd) : last == project.duration ? renderedEnd : min(last, renderedEnd)
                 found = try await PrivacyCheck.run(project: project, ranges: ranges, folder: projectFolder, format: format, renderedEnd: renderedEnd) { times, sequential in
                     try await reader.read(times, sequential: sequential, progress: sequential ? progress.report : nil)
                 }
@@ -695,6 +699,12 @@ final class CheckProgressPublisher: @unchecked Sendable {
     private var step = -1
     private let stretches: Int
 
+    /// Where the stretch it reads ends, once it knows.
+    var end: Time {
+        get { lock.withLock { last.end } }
+        set { lock.withLock { last.end = newValue } }
+    }
+
     init(hub: EventHub, id: String?, author: String, format: String?, start: Time, end: Time, stretches: Int) {
         self.hub = hub
         self.author = author
@@ -708,7 +718,7 @@ final class CheckProgressPublisher: @unchecked Sendable {
                 last.read = progress.read
                 last.frames = progress.total
                 last.readTo = stretches == 1 ? progress.readTo : nil
-                let now = Int((last.fraction * 100).rounded(.down))
+                let now = last.percent
                 guard now > step else { return nil }
                 step = now
                 return last

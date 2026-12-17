@@ -311,15 +311,23 @@ public final class ProjectClient: @unchecked Sendable {
         guard let onEvent else { return try await client.call(call) }
         let cursor = EventCursor()
         let follower = Task { await Self.follow(client, cursor: cursor, onEvent: onEvent) }
-        defer { follower.cancel() }
         // The call's first events can come within milliseconds (a short
         // privacy check's), so start it once the server is listening for
-        // us, or after a couple of seconds whatever happens.
+        // us, or has turned us away, or after a couple of seconds.
         let waitUntil = Date().addingTimeInterval(2)
-        while !cursor.isOpen, Date() < waitUntil {
-            try await Task.sleep(nanoseconds: 10_000_000)
+        while !cursor.isOpen, !cursor.failedToOpen, Date() < waitUntil {
+            try? await Task.sleep(nanoseconds: 10_000_000)
         }
-        return try await client.call(call)
+        let result: Result<C.Result, Error>
+        do { result = .success(try await client.call(call)) } catch { result = .failure(error) }
+        // The answer and the events come on different connections, so the
+        // last events can still be on their way: let them in until the
+        // stream goes quiet (briefly), then stop following, so nothing is
+        // handed over after this returns.
+        await cursor.settle(quietFor: 0.1, atMost: 0.5)
+        follower.cancel()
+        await follower.value
+        return try result.get()
     }
 
     /// Hands the owner's events to `onEvent` until cancelled. A call can
@@ -333,6 +341,7 @@ public final class ProjectClient: @unchecked Sendable {
                     onEvent(event)
                 }
             } catch {}
+            cursor.dropped()
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
     }
@@ -432,15 +441,27 @@ public final class ProjectClient: @unchecked Sendable {
             }
             // The project is closed again while the render runs; its events
             // still reach whoever observes them.
-            let stop = onEvent.map { events.observe($0) }
+            let stop = onEvent.map { Self.observe(events, $0) }
             defer { stop?() }
             return try await work() as! C.Result
         }
         let service = try HeadlessPool.shared.acquire(projectURL, analysis: analysis, renderer: renderer, fontInstaller: fontInstaller)
         defer { HeadlessPool.shared.release(projectURL) }
-        let stop = onEvent.map { service.events.observe($0) }
+        let stop = onEvent.map { Self.observe(service.events, $0) }
         defer { stop?() }
         return try await call.run(on: service, context: context)
+    }
+
+    /// Hands `events` to `onEvent` in order on a queue of their own, so a
+    /// slow `onEvent` (stderr to a full pipe) never holds up the work
+    /// publishing them. Stopping waits for the ones already published.
+    static func observe(_ events: EventHub, _ onEvent: @escaping @Sendable (ServiceEvent) -> Void) -> @Sendable () -> Void {
+        let queue = DispatchQueue(label: "tandem.call-events")
+        let stop = events.observe { event in queue.async { onEvent(event) } }
+        return {
+            stop()
+            queue.sync {}
+        }
     }
 
     private static func prepare<D: DeferredServiceCall>(_ call: D, on service: TandemService, context: CallContext) throws -> @Sendable () async throws -> Any {
@@ -534,8 +555,26 @@ final class EventCursor: @unchecked Sendable {
     private var opened = false
     private var last: Int?
 
+    private var drops = 0
+    private var lastSeen = Date()
+
     var isOpen: Bool { lock.withLock { opened } }
+    /// The stream ended or failed before the server said hello: it isn't
+    /// listening, so there's nothing to wait for.
+    var failedToOpen: Bool { lock.withLock { !opened && drops > 0 } }
     var seq: Int? { lock.withLock { last } }
+
+    func dropped() { lock.withLock { drops += 1 } }
+
+    /// Waits until no event has come for `quiet` seconds from now, or for
+    /// `most` seconds at most. Nothing to wait for if it never opened.
+    func settle(quietFor quiet: TimeInterval, atMost most: TimeInterval) async {
+        let start = Date()
+        let until = start.addingTimeInterval(most)
+        while Date() < until, lock.withLock({ opened && Date().timeIntervalSince(max(lastSeen, start)) < quiet }) {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
 
     /// The server's newest event when it said hello: the first time, it's
     /// where this stream starts. A server that started again (a new app)
@@ -547,7 +586,12 @@ final class EventCursor: @unchecked Sendable {
         }
     }
 
-    func saw(_ seq: Int) { lock.withLock { last = seq } }
+    func saw(_ seq: Int) {
+        lock.withLock {
+            last = seq
+            lastSeen = Date()
+        }
+    }
 }
 
 /// A flag set from any thread.

@@ -25,7 +25,7 @@ public final class CheckFollower: @unchecked Sendable {
             if let latest, progress.read < latest.read { step = -1 }
             latest = progress
             guard progress.state == .running else { return [] }
-            let now = Int((progress.fraction * 10).rounded(.down))
+            let now = progress.percent / 10
             guard now > step, now < 10, progress.frames > 0 else { return [] }
             step = now
             return ["Privacy check: \(Self.reach(progress))."]
@@ -44,7 +44,7 @@ public final class CheckFollower: @unchecked Sendable {
     /// or `of 2:00-4:00` for a stretch.
     static func reach(_ progress: CheckProgress) -> String {
         guard progress.frames > 0 else { return "it hadn't started reading frames" }
-        var text = "read \(Int((progress.fraction * 100).rounded(.down)))% (\(progress.read) of \(progress.frames) frames)"
+        var text = "read \(progress.percent)% (\(progress.read) of \(progress.frames) frames)"
         if let readTo = progress.readTo {
             let span = progress.start > .zero ? "\(clock(progress.start))-\(clock(progress.end))" : clock(progress.end)
             text += ", every frame to \(clock(readTo)) of \(span)"

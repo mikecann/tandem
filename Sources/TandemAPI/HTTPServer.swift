@@ -353,9 +353,10 @@ final class HTTPConnection: @unchecked Sendable {
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
         // Listening before the hello goes out: a client can start a call
         // as soon as it hears it (`ProjectClient.remote`), and that call's
-        // first events mustn't fall in between.
-        let stream = events.subscribe(replayAfter: replayAfter)
-        let hello = "retry: 2000\nevent: hello\ndata: {\"revision\":\(revision),\"seq\":\(events.lastSeq)}\n\n"
+        // first events mustn't fall in between. The hello's number is the
+        // last event before the stream's first.
+        let (stream, lastSeq) = events.subscribeCounting(replayAfter: replayAfter)
+        let hello = "retry: 2000\nevent: hello\ndata: {\"revision\":\(revision),\"seq\":\(lastSeq)}\n\n"
         write(head + hello)
         let task = Task { [weak self] in
             await withTaskGroup(of: Void.self) { group in

@@ -22,6 +22,18 @@ final class ReadProgressTests: XCTestCase {
             ReadProgress(read: 6, total: 6, readTo: nil),
         ])
     }
+
+    /// A piece that came back short (the reader stopped early) counts only
+    /// the frames it read.
+    func testAShortPieceCountsOnlyWhatItRead() {
+        let pieces = [[t(0), t(1), t(2)], [t(10)]]
+        let reports = LockedReports()
+        let tally = ReadTally(pieces: pieces) { reports.append($0) }
+        tally.start()
+        tally.finished(0, count: 1)
+        tally.finished(1, count: 5)
+        XCTAssertEqual(reports.value.map(\.read), [0, 1, 2])
+    }
 }
 
 private final class LockedReports: @unchecked Sendable {

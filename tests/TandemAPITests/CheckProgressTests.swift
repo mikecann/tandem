@@ -14,6 +14,26 @@ final class CheckProgressTests: XCTestCase {
         let export = TandemHTTPClient.timeout(for: .export, call: ExportRequest())
         XCTAssertGreaterThanOrEqual(check, export)
         XCTAssertGreaterThanOrEqual(check, 24 * 3600)
+        // The other checks render small and quick, so a hung app still
+        // fails them in half an hour.
+        XCTAssertEqual(TandemHTTPClient.timeout(for: .check, call: CheckRequest(quick: true)), 1800)
+    }
+
+    func testPercentagesAreWholeNumbersRoundedDown() {
+        // 29 of 100 is 28.999... as a fraction.
+        XCTAssertEqual(CheckProgress(id: "a", read: 29, frames: 100, readTo: nil, start: .zero, end: t(1)).percent, 29)
+        XCTAssertEqual(CheckProgress(id: "a", read: 58, frames: 100, readTo: nil, start: .zero, end: t(1)).percent, 58)
+        XCTAssertEqual(CheckProgress(id: "a", read: 199, frames: 200, readTo: nil, start: .zero, end: t(1)).percent, 99)
+    }
+
+    /// Nothing waiting for review: the check reads nothing, and says it's
+    /// done, so a caller following it isn't left waiting.
+    func testACheckOfNothingSaysItsDone() async throws {
+        let h = try ServiceHarness()
+        defer { h.close() }
+        _ = try await CheckRequest(changed: true, privacy: true, progressID: "check_none").run(on: h.service, context: h.context)
+        let checks = h.service.events.events(after: 0).compactMap(\.check).filter { $0.id == "check_none" }
+        XCTAssertEqual(checks.last?.state, .done)
     }
 
     func testAPrivacyCheckPublishesHowFarItHasRead() async throws {

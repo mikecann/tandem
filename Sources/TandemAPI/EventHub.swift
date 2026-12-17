@@ -117,6 +117,13 @@ public struct CheckProgress: Codable, Equatable, Sendable {
         guard frames > 0 else { return state == .done ? 1 : 0 }
         return min(1, Double(read) / Double(frames))
     }
+
+    /// Whole percent read, rounded down: in integers, as 29 of 100 is
+    /// 28.999... as a fraction.
+    public var percent: Int {
+        guard frames > 0 else { return state == .done ? 100 : 0 }
+        return min(100, max(0, read) * 100 / frames)
+    }
 }
 
 /// Fans service events out to watchers and keeps the recent ones so a
@@ -164,10 +171,12 @@ public final class EventHub: @unchecked Sendable {
             changes.append(event)
             if changes.count > changeCapacity { changes.removeFirst(changes.count - changeCapacity) }
         }
-        let targets = Array(subscribers.values)
+        // Handed to the streams in order of their numbers: a client that
+        // reconnects asks for what came after the last one it saw, so one
+        // overtaking another would be lost.
+        for continuation in subscribers.values { continuation.yield(event) }
         let watching = Array(observers.values)
         lock.unlock()
-        for continuation in targets { continuation.yield(event) }
         for observer in watching { observer(event) }
         return event
     }
@@ -203,13 +212,21 @@ public final class EventHub: @unchecked Sendable {
     /// than `replayAfter` (when given). The stream ends when the consumer
     /// stops iterating or `finishAll` is called.
     public func subscribe(replayAfter: Int? = nil) -> AsyncStream<ServiceEvent> {
+        subscribeCounting(replayAfter: replayAfter).stream
+    }
+
+    /// `subscribe`, with the newest event's number when it started: every
+    /// event after that one is in the stream.
+    public func subscribeCounting(replayAfter: Int? = nil) -> (stream: AsyncStream<ServiceEvent>, lastSeq: Int) {
         let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1000)) { continuation in
+        var lastSeq = 0
+        let stream = AsyncStream(bufferingPolicy: .bufferingNewest(1000)) { continuation in
             lock.lock()
             if let replayAfter {
                 for event in buffer where event.seq > replayAfter { continuation.yield(event) }
             }
             subscribers[id] = continuation
+            lastSeq = nextSeq - 1
             lock.unlock()
             continuation.onTermination = { [weak self] _ in
                 guard let self else { return }
@@ -218,6 +235,7 @@ public final class EventHub: @unchecked Sendable {
                 self.lock.unlock()
             }
         }
+        return (stream, lastSeq)
     }
 
     /// Ends every subscriber's stream, for shutdown.
