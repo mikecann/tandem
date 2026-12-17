@@ -91,8 +91,24 @@ public final class FrameTextReader: @unchecked Sendable {
     /// How many frames Vision has read (frames like the one before aren't).
     public var framesRead: Int { lock.withLock { readCount } }
 
+    /// What Vision reads on `image`: in a helper, then in a fresh one if
+    /// that one died or Vision failed in it, then here.
+    private func readText(_ image: CGImage, at time: Time) -> ReadFrame {
+        var failed: ReadFrame?
+        for _ in 0..<2 {
+            guard let helper = textReader() else { break }
+            guard let frame = helper.read(image, at: time) else { continue }
+            if frame.recognitionError == nil { return frame }
+            // As it failed in the app: a fresh one, for this frame and the rest.
+            helper.retire()
+            failed = frame
+        }
+        let here = Self.recognise(image, at: time)
+        return here.recognitionError == nil ? here : failed ?? here
+    }
+
     /// The helper to send the next frame to, a fresh one when the last
-    /// has read its share or died, or nil for this process to read it.
+    /// has read its share or gone wrong, or nil for this process to read it.
     private func textReader() -> TextReaderProcess? {
         helperLock.withLock {
             if noHelper { return nil }
@@ -106,8 +122,14 @@ public final class FrameTextReader: @unchecked Sendable {
                 // Frames in it still come back to their callers, then it ends.
                 helper = nil
             }
-            guard helperFailures < 3, let fresh = TextReaderProcess.start() else {
+            guard helperFailures < 3 else {
                 noHelper = true
+                return nil
+            }
+            // Nil with no tandem to start (a test runner), or one that didn't
+            // come up: that counts against it too.
+            guard let fresh = TextReaderProcess.start() else {
+                helperFailures += 1
                 return nil
             }
             helper = fresh
@@ -283,9 +305,7 @@ public final class FrameTextReader: @unchecked Sendable {
             frame.time = time
             return frame
         }
-        // In a helper; again in a fresh one if that one died on it; here when
-        // there's none.
-        let frame = textReader()?.read(image, at: time) ?? textReader()?.read(image, at: time) ?? Self.recognise(image, at: time)
+        let frame = readText(image, at: time)
         last = thumbnail
         lastFrame = frame
         lock.withLock { readCount += 1 }

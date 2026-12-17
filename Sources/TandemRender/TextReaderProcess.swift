@@ -54,6 +54,8 @@ public final class TextReaderProcess: @unchecked Sendable {
     private var gone: String?
     private let hello = DispatchSemaphore(value: 0)
     private var greeted = false
+    private var retired = false
+    private var ended = false
 
     private final class Pending: @unchecked Sendable {
         let done = DispatchSemaphore(value: 0)
@@ -102,7 +104,6 @@ public final class TextReaderProcess: @unchecked Sendable {
         reader.listen()
         guard reader.hello.wait(timeout: .now() + timeout) == .success, reader.lock.withLock({ reader.greeted }) else {
             reader.stop(because: "it didn't say it was ready")
-            reader.end()
             return nil
         }
         return reader
@@ -132,15 +133,23 @@ public final class TextReaderProcess: @unchecked Sendable {
         sending.async { [input] in input.close() }
     }
 
-    /// True once it has crashed, been ended or stopped making sense: start
-    /// another.
-    var isGone: Bool { lock.withLock { gone != nil } }
+    /// True once it has crashed, been ended, stopped making sense or been
+    /// retired: start another.
+    var isGone: Bool { lock.withLock { gone != nil || retired } }
 
-    /// Ends a helper that is stuck: SIGTERM, then SIGKILL if that didn't
-    /// do it. Its death also fails a frame stuck going to it, which frees
-    /// `sending` to close its stdin.
+    /// Takes no more frames, as Vision failed in it; those in it still
+    /// come back.
+    func retire() { lock.withLock { retired = true } }
+
+    /// Ends a helper that has gone wrong: SIGTERM, then SIGKILL if that
+    /// didn't do it. Its death also fails a frame stuck going to it, which
+    /// frees `sending` to close its stdin. Once only.
     private func end() {
-        guard process.isRunning else { return }
+        let first: Bool = lock.withLock {
+            defer { ended = true }
+            return !ended
+        }
+        guard first, process.isRunning else { return }
         process.terminate()
         let pid = process.processIdentifier
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { [process] in
@@ -170,7 +179,6 @@ public final class TextReaderProcess: @unchecked Sendable {
         }
         if pending.done.wait(timeout: .now() + frameTimeout) == .timedOut {
             stop(because: "it took over \(Int(frameTimeout)) s on a frame")
-            end()
         }
         guard let reply = lock.withLock({ pending.reply }) else { return nil }
         return ReadFrame(
@@ -195,7 +203,8 @@ public final class TextReaderProcess: @unchecked Sendable {
                     let line = buffer[buffer.startIndex..<newline]
                     buffer = Data(buffer[buffer.index(after: newline)...])
                     guard let self else { return }
-                    autoreleasepool { self.received(Data(line)) }
+                    // Nothing after a line that ended it is worth reading.
+                    guard autoreleasepool(invoking: { self.received(Data(line)) }) else { return }
                 }
             }
             self?.stop(because: "it exited")
@@ -216,32 +225,39 @@ public final class TextReaderProcess: @unchecked Sendable {
         }
     }
 
-    private func received(_ line: Data) {
+    /// Handles a line from the helper; false once it has been ended.
+    private func received(_ line: Data) -> Bool {
         let decoder = JSONDecoder()
         if let hello = try? decoder.decode(Hello.self, from: line) {
             let agrees = hello.protocolVersion == Self.protocolVersion
             lock.withLock { greeted = agrees }
             self.hello.signal()
             if !agrees { stop(because: "it speaks protocol \(hello.protocolVersion), not \(Self.protocolVersion)") }
-            return
+            return agrees
         }
         guard let reply = try? decoder.decode(Reply.self, from: line) else {
             // Something else wrote to its stdout (a library, with fd 1 not
             // moved aside), so what comes next can't be trusted. Its frames
             // go to another helper rather than waiting out frameTimeout.
             stop(because: "it wrote something that isn't a reply")
-            end()
-            return
+            return false
         }
         let pending: Pending? = lock.withLock {
             let pending = waiting.removeValue(forKey: reply.id)
             pending?.reply = reply
             return pending
         }
-        pending?.done.signal()
+        guard let pending else {
+            // A frame it wasn't sent: it's out of step with what was.
+            stop(because: "it answered frame \(reply.id), which it wasn't sent")
+            return false
+        }
+        pending.done.signal()
+        return true
     }
 
-    /// Fails every frame still waiting, and any sent after.
+    /// Fails every frame still waiting, and any sent after, and ends the
+    /// helper if it's still running.
     private func stop(because reason: String) {
         let left: [Pending] = lock.withLock {
             if gone == nil { gone = reason }
@@ -250,6 +266,7 @@ public final class TextReaderProcess: @unchecked Sendable {
         }
         for pending in left { pending.done.signal() }
         hello.signal()
+        end()
     }
 
     /// The frame as BGRA in sRGB, which the helper rebuilds as it was.

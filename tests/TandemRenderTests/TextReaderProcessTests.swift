@@ -98,6 +98,27 @@ final class TextReaderProcessTests: XCTestCase {
         XCTAssertNil(reader.read(try Self.picture(of: "jane@example.com"), at: .zero))
         XCTAssertLessThan(Date().timeIntervalSince(asked), 10, "not frameTimeout's 300 s")
         XCTAssertTrue(reader.isGone)
+
+        // So is one answering a frame it wasn't sent: it's out of step.
+        let lost = #"printf '{"protocolVersion":1}\n{"id":999,"lines":[],"codes":[]}\n'; exec sleep 600"#
+        let confused = try XCTUnwrap(TextReaderProcess.start(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", lost], ready: 5))
+        let sent = Date()
+        XCTAssertNil(confused.read(try Self.picture(of: "jane@example.com"), at: .zero))
+        XCTAssertLessThan(Date().timeIntervalSince(sent), 10)
+        XCTAssertTrue(confused.isGone)
+    }
+
+    /// One Vision failed in takes no more frames (FrameTextReader starts
+    /// another), but it isn't ended under the frames still in it.
+    func testARetiredHelperTakesNoMoreFramesButFinishesItsOwn() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: tandem.path), "no tandem built beside the tests")
+        let reader = try XCTUnwrap(TextReaderProcess.start(executable: tandem))
+        XCTAssertFalse(reader.isGone)
+        reader.retire()
+        XCTAssertTrue(reader.isGone)
+        XCTAssertTrue(reader.process.isRunning)
+        let frame = try XCTUnwrap(reader.read(try Self.picture(of: "jane@example.com"), at: .zero))
+        XCTAssertTrue(frame.lines.contains { $0.text.contains("jane@example.com") })
     }
 
     /// A tall layout read 3840 wide (1080x2400 is 8533 tall) still goes to
