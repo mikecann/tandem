@@ -267,7 +267,8 @@ public enum FrameScanner {
 }
 
 /// Calls `onStall` once if `noteProgress` isn't called for `limit` seconds,
-/// for a blocking read that has no timeout of its own.
+/// for a blocking read that has no timeout of its own. Time inside
+/// `paused(_:)` doesn't count, and the wait starts again after it.
 final class StallWatch: @unchecked Sendable {
     private let lock = NSLock()
     private let limit: TimeInterval

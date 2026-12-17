@@ -28,8 +28,10 @@ public final class TextReaderProcess: @unchecked Sendable {
     static let protocolVersion = 1
     static let concurrency = 4
     /// Bigger than any frame a privacy check renders: 3840 wide, and a tall
-    /// layout's height to match (1080x2400 at 3840 wide is 8533 tall).
+    /// layout's height to match (1080x2400 at 3840 wide is 8533 tall), up
+    /// to a 1:3 layout at full width, about 170 MB a frame.
     static let maxSide = 16384
+    static let maxPixels = 3840 * 11520
 
     /// The `tandem` beside this process's executable: in Tandem.app the CLI
     /// sits next to tandem-app, and the CLI is its own. Nil in a test
@@ -56,7 +58,7 @@ public final class TextReaderProcess: @unchecked Sendable {
     private var greeted = false
     private var retired = false
     private var ended = false
-    private var finishing = false
+    private var stuck = false
 
     private final class Pending: @unchecked Sendable {
         let done = DispatchSemaphore(value: 0)
@@ -131,8 +133,6 @@ public final class TextReaderProcess: @unchecked Sendable {
 
     /// Lets the helper go: it reads no more frames and exits.
     private func finish() {
-        // Its stdout closing after this is it exiting as asked, not failing.
-        lock.withLock { finishing = true }
         sending.async { [input] in input.close() }
     }
 
@@ -143,6 +143,10 @@ public final class TextReaderProcess: @unchecked Sendable {
     /// Takes no more frames, as Vision failed in it; those in it still
     /// come back.
     func retire() { lock.withLock { retired = true } }
+
+    /// True once a frame took it over `frameTimeout`: a frame that hangs
+    /// Vision may hang it anywhere, so it isn't worth another helper's.
+    var timedOut: Bool { lock.withLock { stuck } }
 
     /// Ends a helper that has gone wrong: SIGTERM, then SIGKILL if that
     /// didn't do it. Its death also fails a frame stuck going to it, which
@@ -169,7 +173,8 @@ public final class TextReaderProcess: @unchecked Sendable {
         guard let pixels = Self.pixels(image) else { return nil }
         let pending = Pending()
         let id: UInt32? = lock.withLock {
-            guard gone == nil else { return nil }
+            // Retired since the caller got it: the frame goes to a fresh one.
+            guard gone == nil, !retired else { return nil }
             nextID &+= 1
             waiting[nextID] = pending
             return nextID
@@ -183,6 +188,7 @@ public final class TextReaderProcess: @unchecked Sendable {
             if !input.send([header, pixels]) { self?.stop(because: "couldn't send it a frame") }
         }
         if pending.done.wait(timeout: .now() + frameTimeout) == .timedOut {
+            lock.withLock { stuck = true }
             stop(because: "it took over \(Int(frameTimeout)) s on a frame")
         }
         guard let reply = lock.withLock({ pending.reply }) else { return nil }
@@ -264,14 +270,17 @@ public final class TextReaderProcess: @unchecked Sendable {
     /// Fails every frame still waiting, and any sent after, and ends the
     /// helper if it's still running.
     private func stop(because reason: String) {
-        let left: [Pending] = lock.withLock {
-            if gone == nil { gone = reason }
+        let (first, left): (Bool, [Pending]) = lock.withLock {
+            let first = gone == nil
+            if first { gone = reason }
             defer { waiting.removeAll() }
-            return Array(waiting.values)
+            return (first, Array(waiting.values))
         }
+        // In the app's log, where this bug was found.
+        if first { NSLog("TandemRender: the privacy check's text reader stopped, as %@", reason) }
         for pending in left { pending.done.signal() }
         hello.signal()
-        if !lock.withLock({ finishing }) { end() }
+        end()
     }
 
     private static func parent(of pid: pid_t) -> pid_t? {
@@ -284,7 +293,7 @@ public final class TextReaderProcess: @unchecked Sendable {
     /// The frame as BGRA in sRGB, which the helper rebuilds as it was.
     static func pixels(_ image: CGImage) -> Data? {
         let width = image.width, height = image.height
-        guard width > 0, height > 0, width <= maxSide, height <= maxSide, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        guard fits(width, height), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         var data = Data(count: width * height * 4)
         let drawn = data.withUnsafeMutableBytes { buffer -> Bool in
             guard let context = CGContext(
@@ -298,6 +307,10 @@ public final class TextReaderProcess: @unchecked Sendable {
     }
 
     static let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+
+    static func fits(_ width: Int, _ height: Int) -> Bool {
+        width > 0 && height > 0 && width <= maxSide && height <= maxSide && width * height <= maxPixels
+    }
 
     static func image(_ pixels: Data, width: Int, height: Int) -> CGImage? {
         guard pixels.count == width * height * 4, let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -335,7 +348,7 @@ public final class TextReaderProcess: @unchecked Sendable {
                 header.subdata(in: index * 4..<index * 4 + 4).withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) }
             }
             let (id, width, height) = (values[0], Int(values[1]), Int(values[2]))
-            guard width > 0, height > 0, width <= maxSide, height <= maxSide else {
+            guard fits(width, height) else {
                 try? FileHandle.standardError.write(contentsOf: Data("tandem \(command): a \(width)x\(height) frame isn't one I read.\n".utf8))
                 return 1
             }

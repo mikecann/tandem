@@ -99,14 +99,26 @@ public final class FrameTextReader: @unchecked Sendable {
         for _ in 0..<3 {
             // Nil once there are no helpers left to try, which is quick.
             guard let helper = textReader() else { continue }
-            guard let frame = helper.read(image, at: time) else { continue }
-            if frame.recognitionError == nil { return frame }
+            guard let frame = helper.read(image, at: time) else {
+                if helper.timedOut { break }
+                continue
+            }
+            if frame.recognitionError == nil {
+                helperRead()
+                return frame
+            }
             // As it failed in the app: a fresh one, for this frame and the rest.
             helper.retire()
             failed = frame
         }
         let here = Self.recognise(image, at: time)
         return here.recognitionError == nil ? here : failed ?? here
+    }
+
+    /// A helper read a frame: what failed before is behind it, so a check
+    /// that has to replace a helper now and then keeps using them.
+    private func helperRead() {
+        helperLock.withLock { helperFailures = 0 }
     }
 
     /// The helper to send the next frame to, a fresh one when the last
@@ -323,7 +335,7 @@ public final class FrameTextReader: @unchecked Sendable {
 
     /// Vision's text model runs on the Neural Engine only, and in a long-running
     /// process that can stop loading for good: Tandem's app, open since the
-    /// morning, failed every frame from 10:07 on 17 Dec 2026 (E5RT "Code: 13"
+    /// morning, failed every frame from 10:50 on 17 Dec 2026 (E5RT "Code: 13"
     /// in the log) while `tandem` on its own read the same frames, so every
     /// privacy check through the app failed. The CPU reads the same text,
     /// slower. Once the Neural Engine has failed, this process stays on the

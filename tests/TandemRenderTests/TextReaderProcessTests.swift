@@ -98,6 +98,9 @@ final class TextReaderProcessTests: XCTestCase {
         XCTAssertNil(reader.read(try Self.picture(of: "jane@example.com"), at: .zero))
         XCTAssertLessThan(Date().timeIntervalSince(asked), 10, "not frameTimeout's 300 s")
         XCTAssertTrue(reader.isGone)
+        let ended = Date() + 10
+        while reader.process.isRunning, Date() < ended { Thread.sleep(forTimeInterval: 0.2) }
+        XCTAssertFalse(reader.process.isRunning, "and ended, not just left")
 
         // So is one answering a frame it wasn't sent: it's out of step.
         let lost = #"printf '{"protocolVersion":1}\n{"id":999,"lines":[],"codes":[]}\n'; exec sleep 600"#
@@ -116,13 +119,21 @@ final class TextReaderProcessTests: XCTestCase {
         XCTAssertFalse(reader.isGone)
         reader.retire()
         XCTAssertTrue(reader.isGone)
-        XCTAssertTrue(reader.process.isRunning)
-        let frame = try XCTUnwrap(reader.read(try Self.picture(of: "jane@example.com"), at: .zero))
-        XCTAssertTrue(frame.lines.contains { $0.text.contains("jane@example.com") })
+        XCTAssertTrue(reader.process.isRunning, "not ended under frames still in it")
+        XCTAssertNil(reader.read(try Self.picture(of: "jane@example.com"), at: .zero), "a new frame goes to a fresh one")
     }
 
-    /// A tall layout read 3840 wide (1080x2400 is 8533 tall) still goes to
-    /// the helper.
+    /// One a frame stalls is marked, so that frame isn't tried again in
+    /// another helper only to stall it too.
+    func testAStalledFrameMarksItsHelper() throws {
+        let stuck = #"printf '{"protocolVersion":1}\n'; exec sleep 600"#
+        let reader = try XCTUnwrap(TextReaderProcess.start(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", stuck], ready: 5, frameTimeout: 1))
+        XCTAssertNil(reader.read(try Self.picture(of: "jane@example.com"), at: .zero))
+        XCTAssertTrue(reader.timedOut)
+    }
+
+    /// A tall layout's height read 3840 wide (1080x2400 is 8533 tall) still
+    /// goes to the helper; one past the pixel cap doesn't.
     func testATallFrameGoesAcross() throws {
         let context = try XCTUnwrap(CGContext(
             data: nil, width: 16, height: 8533, bitsPerComponent: 8, bytesPerRow: 0,
@@ -130,6 +141,8 @@ final class TextReaderProcessTests: XCTestCase {
         ))
         let tall = try XCTUnwrap(context.makeImage())
         XCTAssertNotNil(TextReaderProcess.pixels(tall))
+        XCTAssertTrue(TextReaderProcess.fits(3840, 8533))
+        XCTAssertFalse(TextReaderProcess.fits(16384, 16384), "a GB a frame")
     }
 
     /// The helper's side, in this process: frames in, what was read on
