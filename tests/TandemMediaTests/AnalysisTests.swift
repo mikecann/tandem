@@ -511,6 +511,93 @@ final class AnalysisTests: TempFolderTestCase {
         XCTAssertFalse(analysis.cache.contains(kind: .matte, key: stockKey))
     }
 
+    /// Installing a custom model on a long take whose only cached matte is a
+    /// stock stretch must keep serving that stock stretch as a stand-in until
+    /// a custom stretch or whole matte lands.
+    func testStockStretchMatteServesAsStandInWhenCustomModelIsInstalled() async throws {
+        try await SyntheticMedia.writeMovie(to: file("source/take-camera.mov"), .init(width: 320, height: 180, duration: 8, audio: nil))
+        let camera = try await item("source/take-camera.mov")
+        let analysis = analysis()
+        let fingerprint = try XCTUnwrap(analysis.fingerprint(for: camera))
+        let span = UpscaleSpan(start: 2, end: 5)
+        let played = TimeRange(start: Time(seconds: 2.5), end: Time(seconds: 4.5))
+
+        // Commit only a stock RVM stretch matte (no whole-file matte yet).
+        let canonical = analysis.matteSpanCanonical(camera, settings: analysis.settings, span: span)
+        let key = AnalysisCache.key(fingerprint: fingerprint, kind: .matte, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: canonical)
+        let pending = try analysis.cache.begin(kind: .matte, key: key)
+        try Data([1]).write(to: pending.folder.appendingPathComponent(MatteJob.file))
+        let stockStretch = try analysis.cache.commit(pending, fingerprint: fingerprint, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: canonical, source: camera.path)
+
+        XCTAssertEqual(analysis.matteURL(for: camera, mode: nil, covering: played), stockStretch.appendingPathComponent(MatteJob.file))
+        XCTAssertFalse(analysis.matteIsStandIn(for: camera, mode: nil, covering: played))
+
+        // Install a custom model: the stock stretch must still serve as a stand-in.
+        let package = analysis.rvmStore.folder.appendingPathComponent("custom.mlpackage", isDirectory: true)
+        let weightsDir = package.appendingPathComponent("Data/com.apple.CoreML/weights", isDirectory: true)
+        try FileManager.default.createDirectory(at: weightsDir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: package.appendingPathComponent("Manifest.json"))
+        try Data("studio-v1".utf8).write(to: weightsDir.appendingPathComponent("weight.bin"))
+
+        XCTAssertEqual(analysis.matteURL(for: camera, mode: nil, covering: played), stockStretch.appendingPathComponent(MatteJob.file))
+        XCTAssertTrue(analysis.matteIsStandIn(for: camera, mode: nil, covering: played))
+        XCTAssertNil(analysis.matteURL(for: camera, mode: nil, covering: TimeRange(start: Time(seconds: 6), end: Time(seconds: 7))))
+        let servedWithStandIn = try XCTUnwrap(analysis.servedMatte(for: camera))
+        XCTAssertTrue(servedWithStandIn.contains("standin:\(key)"), "servedMatte must track stock stand-in stretch: \(servedWithStandIn)")
+
+        // A shorter Vision fallback stretch on the custom key must not hide a longer real custom stretch.
+        var customSettings = analysis.settings
+        customSettings.rvmCustomModel = try XCTUnwrap(analysis.rvmStore.customModelID())
+        let shortFallbackCanonical = analysis.matteSpanCanonical(camera, settings: customSettings, span: UpscaleSpan(start: 2, end: 5))
+        let shortKey = AnalysisCache.key(fingerprint: fingerprint, kind: .matte, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: shortFallbackCanonical)
+        let pShort = try analysis.cache.begin(kind: .matte, key: shortKey)
+        try Data([1]).write(to: pShort.folder.appendingPathComponent(MatteJob.file))
+        try MatteFallback(reason: "broken", model: analysis.rvmStore.stamp()).write(to: pShort.folder)
+        _ = try analysis.cache.commit(pShort, fingerprint: fingerprint, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: shortFallbackCanonical, source: camera.path)
+
+        let longRealCanonical = analysis.matteSpanCanonical(camera, settings: customSettings, span: UpscaleSpan(start: 1, end: 6))
+        let longKey = AnalysisCache.key(fingerprint: fingerprint, kind: .matte, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: longRealCanonical)
+        let pLong = try analysis.cache.begin(kind: .matte, key: longKey)
+        try Data([1]).write(to: pLong.folder.appendingPathComponent(MatteJob.file))
+        let longReal = try analysis.cache.commit(pLong, fingerprint: fingerprint, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: longRealCanonical, source: camera.path)
+
+        XCTAssertEqual(analysis.matteURL(for: camera, mode: nil, covering: played), longReal.appendingPathComponent(MatteJob.file),
+                       "real overlapping custom stretch must be chosen ahead of shorter fallback stretch")
+        XCTAssertFalse(analysis.matteIsStandIn(for: camera, mode: nil, covering: played))
+    }
+
+    /// When a broken custom model fails to compile and commits a Vision
+    /// fallback under the custom key, Tandem must keep serving an existing
+    /// cached stock RVM matte as a stand-in instead of downgrading to Vision.
+    func testBrokenCustomModelKeepsServingStockRVMStandInInsteadOfVision() async throws {
+        try await SyntheticMedia.writeMovie(to: file("source/take-camera.mov"), .init(width: 320, height: 180, duration: 0.5))
+        let camera = try await item("source/take-camera.mov")
+        let analysis = analysis()
+        let fingerprint = try XCTUnwrap(analysis.fingerprint(for: camera))
+
+        // Commit a real stock RVM v3 matte (no fallback.json).
+        let stockCanonical = analysis.settings.canonical(for: .matte, item: camera)
+        let stockKey = AnalysisCache.key(fingerprint: fingerprint, kind: .matte, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: stockCanonical)
+        let pending = try analysis.cache.begin(kind: .matte, key: stockKey)
+        try Data([1]).write(to: pending.folder.appendingPathComponent(MatteJob.file))
+        let stockFolder = try analysis.cache.commit(pending, fingerprint: fingerprint, algorithmVersion: AnalysisKind.matte.algorithmVersion, settings: stockCanonical, source: camera.path)
+
+        // Drop a broken custom.mlpackage that Core ML cannot compile.
+        let package = analysis.rvmStore.folder.appendingPathComponent("custom.mlpackage", isDirectory: true)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        try Data("not a valid package".utf8).write(to: package.appendingPathComponent("Manifest.json"))
+
+        let state = await analysis.waitFor(.matte, for: camera)
+        XCTAssertEqual(state, .ready, "fallback is recorded so it does not loop")
+        XCTAssertNil(analysis.submit(.matte, for: camera), "no rebuild loop while broken package is unchanged")
+        XCTAssertEqual(analysis.matteURL(for: camera), stockFolder.appendingPathComponent(MatteJob.file),
+                       "cached stock RVM matte stays served ahead of Vision fallback")
+        XCTAssertTrue(analysis.matteIsStandIn(for: camera), "exports still know the custom matte isn't ready")
+        let played = TimeRange(start: .zero, end: Time(seconds: 0.5))
+        XCTAssertEqual(analysis.matteURL(for: camera, mode: nil, covering: played), stockFolder.appendingPathComponent(MatteJob.file))
+        XCTAssertTrue(analysis.matteIsStandIn(for: camera, mode: nil, covering: played))
+    }
+
     func testTheMatteFallsBackToVisionSayingSoAndRebuildsOnceWhenRVMArrives() async throws {
         try await SyntheticMedia.writeMovie(to: file("source/take-camera.mov"), .init(width: 320, height: 180, duration: 0.5))
         let camera = try await item("source/take-camera.mov")

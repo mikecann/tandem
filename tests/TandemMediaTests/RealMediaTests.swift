@@ -217,7 +217,9 @@ final class RealMediaTests: XCTestCase {
         let folder = try output("matte")
         let settings = AnalysisSettings()
         let (_, seconds) = try await time {
-            try await MatteJob.run(source: Self.camera, settings: settings, into: folder, context: context(.matte), timeRange: Self.minute)
+            var tuning = MatteJob.Tuning()
+            tuning.rvmStore.allowCustomModel = false
+            try await MatteJob.run(source: Self.camera, settings: settings, into: folder, context: context(.matte), timeRange: Self.minute, tuning: tuning)
         }
         let matte = folder.appendingPathComponent(MatteJob.file)
         let frames = try await assertSameFrames(matte, as: Self.camera, "matte")
@@ -245,7 +247,9 @@ final class RealMediaTests: XCTestCase {
                                  ("rvm", AnalysisSettings(matteModel: .robustVideoMatting))] {
             let folder = try output("matte-\(name)")
             let (_, seconds) = try await time {
-                try await MatteJob.run(source: Self.camera, settings: settings, into: folder, context: context(.matte), timeRange: range)
+                var tuning = MatteJob.Tuning()
+                tuning.rvmStore.allowCustomModel = false
+                try await MatteJob.run(source: Self.camera, settings: settings, into: folder, context: context(.matte), timeRange: range, tuning: tuning)
             }
             let frames = try await matteFrames(folder.appendingPathComponent(MatteJob.file))
             let value = zip(frames, frames.dropFirst()).map { meanDifference($0, $1) }.reduce(0, +) / Double(max(1, frames.count - 1))
