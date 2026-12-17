@@ -354,7 +354,8 @@ final class HTTPConnection: @unchecked Sendable {
         // Listening before the hello goes out: a client can start a call
         // as soon as it hears it (`ProjectClient.remote`), and that call's
         // first events mustn't fall in between. The hello's number is the
-        // last event before the stream's first.
+        // newest event when it subscribed: anything after it comes down
+        // this stream (a reconnect's replay can come before it, older).
         let (stream, lastSeq) = events.subscribeCounting(replayAfter: replayAfter)
         let hello = "retry: 2000\nevent: hello\ndata: {\"revision\":\(revision),\"seq\":\(lastSeq)}\n\n"
         write(head + hello)

@@ -562,9 +562,10 @@ final class EventCursor: @unchecked Sendable {
     private var lastSeen = Date()
 
     var isOpen: Bool { lock.withLock { opened } }
-    /// The stream ended or failed before the server said hello: it isn't
-    /// listening, so there's nothing to wait for.
-    var failedToOpen: Bool { lock.withLock { !opened && drops > 0 } }
+    /// The stream failed twice before the server said hello (a second
+    /// try a second later, past a passing blip): it isn't listening, so
+    /// there's nothing to wait for.
+    var failedToOpen: Bool { lock.withLock { !opened && drops > 1 } }
     var seq: Int? { lock.withLock { last } }
 
     func dropped() { lock.withLock { drops += 1 } }
