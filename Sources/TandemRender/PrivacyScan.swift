@@ -92,11 +92,13 @@ public final class FrameTextReader: @unchecked Sendable {
     public var framesRead: Int { lock.withLock { readCount } }
 
     /// What Vision reads on `image`: in a helper, then in a fresh one if
-    /// that one died or Vision failed in it, then here.
+    /// that one died, didn't start or Vision failed in it (three goes at
+    /// most, as `textReader` allows three failures), then here.
     private func readText(_ image: CGImage, at time: Time) -> ReadFrame {
         var failed: ReadFrame?
-        for _ in 0..<2 {
-            guard let helper = textReader() else { break }
+        for _ in 0..<3 {
+            // Nil once there are no helpers left to try, which is quick.
+            guard let helper = textReader() else { continue }
             guard let frame = helper.read(image, at: time) else { continue }
             if frame.recognitionError == nil { return frame }
             // As it failed in the app: a fresh one, for this frame and the rest.

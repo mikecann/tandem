@@ -56,6 +56,7 @@ public final class TextReaderProcess: @unchecked Sendable {
     private var greeted = false
     private var retired = false
     private var ended = false
+    private var finishing = false
 
     private final class Pending: @unchecked Sendable {
         let done = DispatchSemaphore(value: 0)
@@ -129,7 +130,9 @@ public final class TextReaderProcess: @unchecked Sendable {
     deinit { finish() }
 
     /// Lets the helper go: it reads no more frames and exits.
-    func finish() {
+    private func finish() {
+        // Its stdout closing after this is it exiting as asked, not failing.
+        lock.withLock { finishing = true }
         sending.async { [input] in input.close() }
     }
 
@@ -153,7 +156,9 @@ public final class TextReaderProcess: @unchecked Sendable {
         process.terminate()
         let pid = process.processIdentifier
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { [process] in
-            if process.isRunning { kill(pid, SIGKILL) }
+            // Still this process's child: once reaped, its pid could be
+            // another's.
+            if process.isRunning, Self.parent(of: pid) == getpid() { kill(pid, SIGKILL) }
         }
     }
 
@@ -266,7 +271,14 @@ public final class TextReaderProcess: @unchecked Sendable {
         }
         for pending in left { pending.done.signal() }
         hello.signal()
-        end()
+        if !lock.withLock({ finishing }) { end() }
+    }
+
+    private static func parent(of pid: pid_t) -> pid_t? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return pid_t(info.pbi_ppid)
     }
 
     /// The frame as BGRA in sRGB, which the helper rebuilds as it was.
