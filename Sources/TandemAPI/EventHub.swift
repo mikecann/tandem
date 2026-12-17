@@ -90,7 +90,7 @@ public struct CheckProgress: Codable, Equatable, Sendable {
     /// Output frames read so far, of `frames`.
     public var read: Int
     public var frames: Int
-    /// Every frame before this has been read; nil once all have, and
+    /// Every frame it reads before this has been read; nil once all have, and
     /// when it reads more than one stretch (`--changed`), where the time
     /// between them isn't read at all.
     public var readTo: Time?

@@ -277,7 +277,12 @@ Rendering applies privacy to source pixels before clip effects, crop,
 placement and transition mixing. Transition handles inherit the protection
 of the participating clip edge, independent of link groups. File aliases
 also receive the protection. The privacy reader uses original media, reads
-every output frame, reuses OCR only for identical pixels, and fails on a
+every half second, the first frame of each change in the render plan's
+layer stack, every frame of a transition and the frames round a picture's
+keyframes (every output frame with `--every-frame`), skips stretches whose
+layers are only camera footage and Tandem's own text, solids and
+adjustment layers (unless `--all`), reads every frame round what it finds
+so edges are exact, reuses OCR only for identical pixels, and fails on a
 missing frame or recognition error. Transition findings retain the possible
 contributors, and recognised private text with unknown attribution remains
 a problem without an automatic fix.

@@ -280,6 +280,12 @@ public final class FrameTextReader: @unchecked Sendable {
         try await composition().duration
     }
 
+    /// The pictures the export's composition placed, by clip
+    /// (`BuiltComposition.pictures`).
+    public func pictures() async throws -> [String: PlacedPicture] {
+        try await composition().pictures
+    }
+
     private func composition() async throws -> BuiltComposition {
         let task: Task<BuiltComposition, Error> = lock.withLock {
             if let built { return built }
@@ -480,18 +486,83 @@ public final class FrameTextReader: @unchecked Sendable {
     }
 }
 
-/// `tandem check --privacy`: reads every output frame of the video,
-/// as export renders it, and finds text a viewer could read that looks
-/// private (`PrivateText`), with when and where it shows and the `redact`
-/// that hides it. A human sweep of the Threadbear launch video missed a
-/// thread's answer listing Mike's projects three times over, readable for
-/// 8 s each, and lines scrolling through a strip above a fixed blur.
+/// `tandem check --privacy`: reads the video as export renders it, and
+/// finds text a viewer could read that looks private (`PrivateText`), with
+/// when and where it shows and the `redact` that hides it. A human sweep of
+/// the Threadbear launch video missed a thread's answer listing Mike's
+/// projects three times over, readable for 8 s each, and lines scrolling
+/// through a strip above a fixed blur.
+///
+/// By default it reads every half second, the first frame of each change
+/// in what's on screen and every frame of a transition, and skips what
+/// shows only the camera (`Reading`); `Reading.everything` reads every
+/// output frame, as it did from 24 Nov to 17 Dec 2026, when a whole film
+/// took over half an hour.
 public enum PrivacyCheck {
     /// Words of text a frame needs before its stretch is worth a look,
     /// private-looking or not.
     public static let readableWords = 40
     /// How sure Vision has to be of a line.
     static let minimumConfidence = 0.3
+    /// How often a sampled check reads a frame: whatever stays on screen
+    /// this long is read at least once.
+    public static let sampleStep = Time(seconds: 0.5)
+
+    /// How much of the video a check reads.
+    public struct Reading: Equatable, Sendable {
+        /// Every output frame, rather than every half second, the first
+        /// frame of each change in what's on screen and every frame of a
+        /// transition. Only that catches text a viewer sees for less than
+        /// half a second inside one picture (an email flicking past in a
+        /// screen recording).
+        public var everyFrame: Bool
+        /// Stretches showing only the camera (and Tandem's own titles and
+        /// captions over it) too, which are skipped otherwise.
+        public var all: Bool
+
+        public init(everyFrame: Bool, all: Bool) {
+            self.everyFrame = everyFrame
+            self.all = all
+        }
+
+        /// `tandem check --privacy`'s default.
+        public static let standard = Reading(everyFrame: false, all: false)
+        /// `--every-frame --all`: every output frame of everything.
+        public static let everything = Reading(everyFrame: true, all: true)
+    }
+
+    /// What a check reads, worked out from the render plan before it reads
+    /// anything: `tandem check --privacy --estimate` reports it.
+    public struct ReadPlan: Equatable, Sendable {
+        /// The stretches asked for, on output frames, to where export ends.
+        public var stretches: [TimeRange]
+        /// The parts of them it reads.
+        public var regions: [TimeRange]
+        /// The parts it skips, as they show only the camera.
+        public var cameraOnly: [TimeRange]
+        /// The frames it reads, in order. Where it finds something private
+        /// it reads every frame round them too, to find the edges.
+        public var times: [Time]
+        /// Output frames in `regions`.
+        public var frames: Int
+
+        public var readDuration: Time { regions.reduce(.zero) { $0 + $1.duration } }
+        public var cameraOnlyDuration: Time { cameraOnly.reduce(.zero) { $0 + $1.duration } }
+
+        /// The region `time` is in.
+        func region(of time: Time) -> Int? {
+            regions.firstIndex { $0.contains(time) }
+        }
+    }
+
+    /// What a check found, and what it read to find it.
+    public struct Findings: Sendable {
+        public var problems: [CheckProblem]
+        public var notes: [CheckProblem]
+        public var plan: ReadPlan
+        /// Frames read round what it found, to find its edges to the frame.
+        public var edgeFrames: Int
+    }
 
     /// Reads the frames at some times: `sequential` for many in order (a
     /// pass through the video), otherwise a few, each on its own.
@@ -514,6 +585,197 @@ public enum PrivacyCheck {
         var sample: [String: String]
     }
 
+    /// The stretches a check of `ranges` reads, on output frames. A stretch
+    /// that reaches the project's end is read on to where the export ends
+    /// (`renderedEnd`, or the plan's without one): a transition plays its
+    /// outgoing clip for its whole length, past a last clip shorter than
+    /// half of it, so the export runs on after the project's end with that
+    /// clip still showing (a 1 s dissolve into a last clip of 0.2 s: 9 more
+    /// frames at 30 fps), and whatever is on those frames is in the file.
+    static func stretches(of ranges: [TimeRange], project: Project, renderedEnd: Time) -> [TimeRange] {
+        let rate = project.settings.frameRate
+        let step = rate.frameDuration
+        // Where the export's frames end: on past the project's end while a
+        // picture runs on, and short of a last frame the file rounds away
+        // (`RenderPlanner.framesEnd`).
+        let rendered = RenderPlanner.framesEnd(of: renderedEnd)
+        return TimeRange.union(ranges.map { range in
+            let from = max(.zero, Time.frames(range.start.frameIndex(at: rate), at: rate))
+            let end: Time
+            if range.end > project.duration { end = max(range.end, rendered) } else if range.end == project.duration { end = rendered } else { end = min(range.end, rendered) }
+            let to = Time.frames((end + step - Time(flicks: 1)).frameIndex(at: rate), at: rate)
+            return TimeRange(start: from, end: max(from, to))
+        })
+    }
+
+    /// What a check of `ranges` reads (`ReadPlan`). `renderedEnd` is where
+    /// the export ends (`FrameTextReader.renderedEnd`); pass it where there
+    /// is one.
+    /// `pictures` are the pictures the export's composition placed
+    /// (`FrameTextReader.pictures`): a camera hides what's under it only
+    /// where its own picture is there, opaque, at the size it really is.
+    /// Without them it goes by the project's media.
+    public static func plan(
+        project: Project, ranges: [TimeRange], format: String? = nil, renderedEnd: Time? = nil, pictures: [String: PlacedPicture]? = nil, reading: Reading
+    ) -> ReadPlan {
+        let plan = RenderPlanner.plan(project, format: format, assets: AssumedConverted())
+        return readPlan(project: project, ranges: ranges, format: format, renderPlan: plan, renderedEnd: renderedEnd, reading: reading, pictures: pictures)
+    }
+
+    static func readPlan(
+        project: Project, ranges: [TimeRange], format: String?, renderPlan: RenderPlan, renderedEnd: Time?, reading: Reading, pictures: [String: PlacedPicture]? = nil
+    ) -> ReadPlan {
+        let rate = project.settings.frameRate
+        let step = rate.frameDuration
+        // Without the export's end, the plan's: reading on past an end (a
+        // file that didn't convert after all) is safer than stopping short.
+        let stretches = stretches(of: ranges, project: project, renderedEnd: renderedEnd ?? renderPlan.duration)
+        let instructions = renderPlan.instructions
+        let canvas = Look(format: format).canvas(project)
+        // Looked up for every frame where a clip is animated.
+        let clips = Dictionary(project.videoTracks.flatMap(\.clips).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var cameraOnlyAt: [Int: Bool] = [:]
+        func cameraOnly(_ index: Int, at time: Time) -> Bool {
+            if let known = cameraOnlyAt[index] { return known }
+            let found = showsOnlyCamera(instructions[index], at: time, in: project, canvas: canvas, format: format, clips: clips, pictures: pictures)
+            // Where a clip is animated (a fade, a zoom, a move), what it
+            // covers can change from frame to frame, so it's worked out at
+            // each.
+            let animated = instructions[index].stack.flatMap(\.layers).contains { clips[$0.clipID]?.keyframes.isEmpty == false }
+            if !animated { cameraOnlyAt[index] = found }
+            return found
+        }
+        // Where a picture moves or fades (a sticker popping in, a picture
+        // in picture fading up and out again), it can show nothing on one
+        // sample and something before the next. Each value is at its most
+        // and least on its keyframes (no easing overshoots), so the frames
+        // either side of each are read, and every frame between two less
+        // than half a second apart (a slide across the frame, a pop in and
+        // out); and every frame round any that shows something
+        // (`edgeTimes`).
+        var keyframed = Set<Int64>()
+        var hasKeyframes = Set<String>()
+        for clip in clips.values where !clip.keyframes.isEmpty && clip.duration > .zero {
+            let first = clip.start.frameIndex(at: rate), last = (clip.end - Time(flicks: 1)).frameIndex(at: rate)
+            func frames(_ key: Keyframe) -> ClosedRange<Int64> {
+                let at = clip.start + key.time
+                let floor = min(max(at.frameIndex(at: rate), first), last)
+                let ceil = at.flicks % rate.flicksPerFrame == 0 ? floor : min(floor + 1, last)
+                return floor...max(floor, ceil)
+            }
+            for (path, keys) in clip.keyframes where path.hasPrefix("video.") && !keys.isEmpty {
+                hasKeyframes.insert(clip.id)
+                let keys = keys.sorted { $0.time < $1.time }
+                for key in keys { keyframed.formUnion(frames(key)) }
+                for (from, to) in zip(keys, keys.dropFirst()) where to.time - from.time < sampleStep {
+                    let span = frames(from).lowerBound...max(frames(from).lowerBound, frames(to).upperBound)
+                    keyframed.formUnion(span)
+                }
+            }
+        }
+        // And the last frame of each piece with a keyed picture in it: a
+        // fade cut short by the next piece peaks there.
+        func keyed(_ index: Int) -> Bool {
+            instructions[index].stack.flatMap(\.layers).contains { hasKeyframes.contains($0.clipID) }
+        }
+        var plan = ReadPlan(stretches: stretches, regions: [], cameraOnly: [], times: [], frames: 0)
+        for stretch in stretches {
+            var cursor = 0
+            // The frame before this one, if it's read: its instruction and
+            // its half second.
+            var previous: (instruction: Int?, sample: Int64)?
+            var time = Time(flicks: (max(0, stretch.start.flicks) / rate.flicksPerFrame) * rate.flicksPerFrame)
+            while time < stretch.end {
+                defer { time += step }
+                while cursor < instructions.count, instructions[cursor].range.end <= time { cursor += 1 }
+                let instruction = cursor < instructions.count && instructions[cursor].range.contains(time) ? cursor : nil
+                if !reading.all, let instruction, cameraOnly(instruction, at: time) {
+                    if let last = plan.cameraOnly.last, last.end == time {
+                        plan.cameraOnly[plan.cameraOnly.count - 1].duration += step
+                    } else {
+                        plan.cameraOnly.append(TimeRange(start: time, end: time + step))
+                    }
+                    previous = nil
+                    continue
+                }
+                if previous != nil, let last = plan.regions.last, last.end == time {
+                    plan.regions[plan.regions.count - 1].duration += step
+                } else {
+                    plan.regions.append(TimeRange(start: time, end: time + step))
+                }
+                plan.frames += 1
+                let sample = time.flicks / sampleStep.flicks
+                // The first frame of what it reads, of each change in what's
+                // on screen (a clip shorter than half a second is still read)
+                // and of each half second, and every frame of a transition:
+                // the Threadbear launch video showed a screen through half a
+                // second of a section card's wipe.
+                let wanted = reading.everyFrame || previous == nil || previous?.instruction != instruction || previous?.sample != sample
+                    || instruction.map { instructions[$0].stack.contains(where: \.isTransition) } ?? false
+                    || keyframed.contains(time.frameIndex(at: rate))
+                    || instruction.map { time + step >= instructions[$0].range.end && keyed($0) } ?? false
+                if wanted { plan.times.append(time) }
+                previous = (instruction, sample)
+            }
+        }
+        return plan
+    }
+
+    /// True when all that can be seen at `time` is camera footage, with any
+    /// of Tandem's own titles, captions, solids and adjustment layers over
+    /// it: what the editor typed, or nothing to read. Anything else that
+    /// shows (a screen recording, even as a picture in picture, B-roll, an
+    /// image, a sticker, a graphic) is read. A camera clip covering the
+    /// whole frame, opaque, hides what's under it: Mike's screen recording
+    /// usually runs on under the camera while he talks to it full frame.
+    /// A transition hides nothing, as either side can show through.
+    static func showsOnlyCamera(
+        _ instruction: PlannedInstruction, at time: Time, in project: Project, canvas: CGSize, format: String?, clips: [String: Clip]? = nil,
+        pictures: [String: PlacedPicture]? = nil
+    ) -> Bool {
+        var camera = false
+        // From the top track down, to the first picture that hides the rest.
+        for node in instruction.stack.reversed() {
+            var hidesTheRest = false
+            for ref in node.layers {
+                guard let clip = clips.map({ $0[ref.clipID] }) ?? project.clip(ref.clipID) else { return false }
+                switch clip.content {
+                case .media(let mediaID):
+                    guard let item = project.media(mediaID), item.role == .camera, item.kind == .video else { return false }
+                    camera = true
+                    // As placed: no picture (a missing file, one that can't
+                    // be decoded) or one with alpha hides nothing.
+                    let placed = pictures.map { $0[clip.id] }
+                    let drawn = placed.map { $0?.opaque == true } ?? true
+                    if !node.isTransition, drawn, coversFrame(clip, item, at: time, canvas: canvas, format: format, size: placed??.size) { hidesTheRest = true }
+                case .text, .solid, .adjustment:
+                    continue
+                case .graphic:
+                    return false
+                }
+            }
+            if hidesTheRest { break }
+        }
+        return camera
+    }
+
+    /// True when `clip` draws an opaque picture over the whole frame at
+    /// `time`: no alpha, cutout, fade or crop, and no effect that moves
+    /// pixels, placed to cover the canvas without turning.
+    static func coversFrame(_ clip: Clip, _ item: MediaItem, at time: Time, canvas: CGSize, format: String?, size placedSize: CGSize? = nil) -> Bool {
+        guard item.kind == .video, item.hasVideo, !item.hasAlpha,
+              let size = placedSize ?? item.width.flatMap({ width in item.height.map { CGSize(width: width, height: $0) } }),
+              size.width > 0, size.height > 0,
+              let video = clip.resolvedVideo(at: time - clip.start, format: format),
+              video.opacity >= 1, video.transform.scale > 0, video.cutout?.enabled != true,
+              !(video.effects + item.look).contains(where: { $0.enabled && !boundedEffects.contains($0.type) }) else { return false }
+        let placement = LayerMath.placement(source: size, canvas: canvas, transform: video.transform)
+        guard abs(placement.b) < 1e-9, abs(placement.c) < 1e-9 else { return false }
+        let drawn = LayerMath.cropRect(source: size, crop: video.crop).applying(placement)
+        // Half a pixel short at an edge is rounding, and shows nothing.
+        return drawn.insetBy(dx: -0.5, dy: -0.5).contains(CGRect(origin: .zero, size: canvas))
+    }
+
     /// `folder` lets a still with alpha be looked at where text was read
     /// over it (`AlphaProbe`); without it, alpha is taken as see-through.
     /// `format` reads an alternate output format (a Short's 9:16 layout)
@@ -521,67 +783,53 @@ public enum PrivacyCheck {
     /// `read` returns must be rendered in that format too.
     ///
     /// `renderedEnd` is where the export ends (`FrameTextReader.renderedEnd`);
-    /// pass it where there is one.
-    /// A stretch that reaches the project's end is read on to there: a
-    /// transition plays its outgoing clip for its whole length, past a last
-    /// clip shorter than half of it, so the export runs on after the
-    /// project's end with that clip still showing (a 1 s dissolve into a
-    /// last clip of 0.2 s: 9 more frames at 30 fps), and whatever is on
-    /// those frames is in the file.
+    /// pass it where there is one (`stretches(of:)`).
+    ///
+    /// Reading less than every frame, it reads every frame between two it
+    /// read that show different private text, so each problem's edges are
+    /// still to the frame.
     public static func run(
-        project: Project, ranges: [TimeRange], folder: ProjectFolder?, format: String? = nil, renderedEnd: Time? = nil, read: Reader
-    ) async throws -> (problems: [CheckProblem], notes: [CheckProblem]) {
+        project: Project, ranges: [TimeRange], folder: ProjectFolder?, format: String? = nil, renderedEnd: Time? = nil,
+        pictures: [String: PlacedPicture]? = nil, reading: Reading = .everything, read: Reader
+    ) async throws -> Findings {
         let probe = folder.map(AlphaProbe.init)
         // Planned as though every file macOS can't decode were converted,
         // as the render has them once they are: a plan leaving one out
         // drops the tail of a transition out of it, which the export
         // draws, and the frames there couldn't be traced to their clip.
-        let plan = RenderPlanner.plan(project, format: format, assets: AssumedConverted())
-        let look = Look(probe: probe, format: format, plan: plan)
-        let rate = project.settings.frameRate
-        let step = rate.frameDuration
-        // Where the export's frames end: on past the project's end while a
-        // picture runs on, and short of a last frame the file rounds away
-        // (`RenderPlanner.framesEnd`).
-        // Without the export's end, the plan's: reading on past an end (a
-        // file that didn't convert after all) is safer than stopping short.
-        let rendered = RenderPlanner.framesEnd(of: renderedEnd ?? plan.duration)
-        let ranges = TimeRange.union(ranges.map { range in
-            let from = max(.zero, Time.frames(range.start.frameIndex(at: rate), at: rate))
-            let end: Time
-            if range.end > project.duration { end = max(range.end, rendered) } else if range.end == project.duration { end = rendered } else { end = min(range.end, rendered) }
-            let to = Time.frames((end + step - Time(flicks: 1)).frameIndex(at: rate), at: rate)
-            return TimeRange(start: from, end: max(from, to))
-        })
-        var times: [Time] = []
-        var segment: [Int] = []
-        for (index, range) in ranges.enumerated() {
-            var time = Time(flicks: (max(0, range.start.flicks) / rate.flicksPerFrame) * rate.flicksPerFrame)
-            while time < range.end {
-                times.append(time)
-                segment.append(index)
-                time += step
+        let renderPlan = RenderPlanner.plan(project, format: format, assets: AssumedConverted())
+        let look = Look(probe: probe, format: format, plan: renderPlan)
+        let step = project.settings.frameRate.frameDuration
+        let plan = readPlan(project: project, ranges: ranges, format: format, renderPlan: renderPlan, renderedEnd: renderedEnd, reading: reading, pictures: pictures)
+        func readAll(_ times: [Time]) async throws -> [(frame: ReadFrame, seen: Seen)] {
+            guard !times.isEmpty else { return [] }
+            let frames = try await read(times, true)
+            guard frames.map(\.time).sorted() == times.sorted() else {
+                throw RenderError.media("The privacy scan did not read every requested output frame. No clean result was recorded; retry the scan.")
+            }
+            if let failure = frames.first(where: { $0.recognitionError != nil }) {
+                throw RenderError.media("Text recognition failed at \(failure.time): \(failure.recognitionError!). No clean privacy result was recorded.")
+            }
+            return frames.map { frame in
+                var frameLook = look
+                frameLook.unavailableClipIDs = frame.unavailableClipIDs
+                frameLook.opaqueVideoClipIDs = frame.opaqueVideoClipIDs
+                frameLook.visibleClipIDs = frame.visibleClipIDs
+                frameLook.inputCoverage = frame.inputCoverage
+                return (frame, see(frame, in: project, look: frameLook))
             }
         }
-        let frames = try await read(times, true)
-        guard frames.map(\.time).sorted() == times.sorted() else {
-            throw RenderError.media("The privacy scan did not read every requested output frame. No clean result was recorded; retry the scan.")
+        var read = try await readAll(plan.times).sorted { $0.frame.time < $1.frame.time }
+        var edgeFrames = 0
+        if !reading.everyFrame {
+            let edges = edgeTimes(plan: plan, seen: read.map(\.seen), step: step)
+            edgeFrames = edges.count
+            read = (read + (try await readAll(edges))).sorted { $0.frame.time < $1.frame.time }
         }
-        if let failure = frames.first(where: { $0.recognitionError != nil }) {
-            throw RenderError.media("Text recognition failed at \(failure.time): \(failure.recognitionError!). No clean privacy result was recorded.")
-        }
-        let seen = frames.map { frame in
-            var frameLook = look
-            frameLook.unavailableClipIDs = frame.unavailableClipIDs
-            frameLook.opaqueVideoClipIDs = frame.opaqueVideoClipIDs
-            frameLook.visibleClipIDs = frame.visibleClipIDs
-            frameLook.inputCoverage = frame.inputCoverage
-            return see(frame, in: project, look: frameLook)
-        }
-        // Which stretch each frame read is in (a frame that failed to
-        // render is missing, so it's by time).
-        let stretchOf = Dictionary(zip(times.map(\.flicks), segment), uniquingKeysWith: { first, _ in first })
-        let segments = frames.map { stretchOf[$0.time.flicks] ?? 0 }
+        let seen = read.map(\.seen)
+        // Which region each frame read is in: a run of frames never
+        // reaches across a stretch it skipped.
+        let segments = seen.map { plan.region(of: $0.time) ?? 0 }
         var problems: [CheckProblem] = []
         var notes: [CheckProblem] = []
 
@@ -599,8 +847,11 @@ public enum PrivacyCheck {
         // in it was flagged: the rules can't know a plan is internal.
         for mediaID in Set(seen.flatMap { $0.words.filter { $0.value >= readableWords }.keys }).sorted() {
             for run in runs(seen, segment: segments, where: { ($0.words[mediaID] ?? 0) >= readableWords }) {
-                let start = seen[run.first!].time
-                let end = min(seen[run.last!].time + step, ranges[segments[run.last!]].end)
+                // From the frame after the last one read without it to the
+                // next one read without it: the whole stretch it may show.
+                let before = run.first! - 1, after = run.last! + 1
+                let start = before >= 0 && segments[before] == segments[run.first!] ? seen[before].time + step : seen[run.first!].time
+                let end = after < seen.count && segments[after] == segments[run.last!] ? seen[after].time : plan.regions[segments[run.last!]].end
                 let most = run.map { seen[$0].words[mediaID] ?? 0 }.max() ?? 0
                 let sample = run.compactMap { seen[$0].sample[mediaID] }.max { $0.count < $1.count } ?? ""
                 let file = name(of: mediaID, in: project)
@@ -611,7 +862,34 @@ public enum PrivacyCheck {
                 ))
             }
         }
-        return (problems.sorted { $0.start < $1.start }, notes.sorted { $0.start < $1.start })
+        return Findings(problems: problems.sorted { $0.start < $1.start }, notes: notes.sorted { $0.start < $1.start }, plan: plan, edgeFrames: edgeFrames)
+    }
+
+    /// The frames to read round what a sampled read found: every frame
+    /// between two frames it read in a region whose private text came from
+    /// different pictures (one showing an email and the next nothing), and
+    /// on to the region's end after the last frame read there showing any.
+    static func edgeTimes(plan: ReadPlan, seen: [Seen], step: Time) -> [Time] {
+        var times: [Time] = []
+        func between(_ from: Time, _ to: Time) {
+            var time = from + step
+            while time < to {
+                times.append(time)
+                time += step
+            }
+        }
+        let sources = seen.map { Set($0.spots.map(\.mediaID)) }
+        let regions = seen.map { plan.region(of: $0.time) }
+        for index in seen.indices {
+            guard let region = regions[index] else { continue }
+            let next = index + 1 < seen.count && regions[index + 1] == region ? index + 1 : nil
+            if let next {
+                if sources[index] != sources[next] { between(seen[index].time, seen[next].time) }
+            } else if !sources[index].isEmpty {
+                between(seen[index].time, plan.regions[region].end)
+            }
+        }
+        return times
     }
 
     /// Runs of consecutive frames, in the same stretch, that `match`.

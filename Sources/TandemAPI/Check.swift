@@ -25,9 +25,18 @@ public struct CheckRequest: ServiceCall {
     /// `privacy` 1920, or a `format`'s own width (1080 for a Short), never
     /// under 640.
     public var width: Int?
-    /// Only private text a viewer could read (`PrivacyCheck`): reads a frame
-    /// every output frame, as export renders it, with Vision on this Mac.
+    /// Only private text a viewer could read (`PrivacyCheck`): reads frames
+    /// as export renders them, with Vision on this Mac. By default every
+    /// half second, the first frame of each change in what's on screen and
+    /// every frame of a transition, skipping what shows only the camera.
     public var privacy: Bool?
+    /// With `privacy`: every output frame, not every half second.
+    public var everyFrame: Bool?
+    /// With `privacy`: stretches that show only the camera too.
+    public var all: Bool?
+    /// With `privacy`: how much it would read and about how long it would
+    /// take, from timing a few seconds of it, without running it.
+    public var estimate: Bool?
     /// With `privacy`: an alternate output format to read instead of the
     /// main layout, like `portrait` (a Short), in its own frame.
     public var format: String?
@@ -38,7 +47,7 @@ public struct CheckRequest: ServiceCall {
 
     public init(
         from: Time? = nil, to: Time? = nil, changed: Bool? = nil, quick: Bool? = nil, cuts: Bool? = nil, listen: Bool? = nil, width: Int? = nil,
-        privacy: Bool? = nil, format: String? = nil, progressID: String? = nil
+        privacy: Bool? = nil, format: String? = nil, progressID: String? = nil, everyFrame: Bool? = nil, all: Bool? = nil, estimate: Bool? = nil
     ) {
         self.from = from
         self.to = to
@@ -50,6 +59,9 @@ public struct CheckRequest: ServiceCall {
         self.privacy = privacy
         self.format = format
         self.progressID = progressID
+        self.everyFrame = everyFrame
+        self.all = all
+        self.estimate = estimate
     }
 
     public init(from decoder: Decoder) throws {
@@ -64,6 +76,14 @@ public struct CheckRequest: ServiceCall {
         privacy = try c.decodeIfPresent(Bool.self, forKey: .privacy)
         format = try c.decodeIfPresent(String.self, forKey: .format)
         progressID = try c.decodeIfPresent(String.self, forKey: .progressID)
+        everyFrame = try c.decodeIfPresent(Bool.self, forKey: .everyFrame)
+        all = try c.decodeIfPresent(Bool.self, forKey: .all)
+        estimate = try c.decodeIfPresent(Bool.self, forKey: .estimate)
+    }
+
+    /// How much a privacy check reads (`PrivacyCheck.Reading`).
+    public var reading: PrivacyCheck.Reading {
+        PrivacyCheck.Reading(everyFrame: everyFrame == true, all: all == true)
     }
 
     public func run(on service: TandemService, context: CallContext) async throws -> CheckResult {
@@ -114,17 +134,23 @@ public struct CheckResult: Codable, Sendable {
     /// read once). Where the source is known, a problem's `fix` is a redact
     /// to look at first.
     public var privacy: Bool?
+    /// A privacy check: what it read, and what it skipped as showing only
+    /// the camera.
+    public var coverage: PrivacyCoverage?
+    /// `estimate`: what a privacy check would read and about how long it
+    /// would take. Nothing was checked.
+    public var estimate: PrivacyEstimate?
 
     public var ok: Bool { problems.isEmpty }
 
     enum CodingKeys: String, CodingKey {
-        case ranges, frames, seconds, problems, notes, clipNames, note, warnings, cuts, commands, revision, listened, privacy, ok
+        case ranges, frames, seconds, problems, notes, clipNames, note, warnings, cuts, commands, revision, listened, privacy, coverage, estimate, ok
     }
 
     public init(
         ranges: [TimeRange], frames: Int, seconds: Double, problems: [CheckProblem], notes: [CheckProblem] = [], clipNames: [String: String],
         note: String? = nil, warnings: [String] = [], cuts: Int? = nil, commands: [EditCommand] = [], revision: Int? = nil,
-        listened: ListenSummary? = nil, privacy: Bool? = nil
+        listened: ListenSummary? = nil, privacy: Bool? = nil, coverage: PrivacyCoverage? = nil, estimate: PrivacyEstimate? = nil
     ) {
         self.ranges = ranges
         self.frames = frames
@@ -139,6 +165,8 @@ public struct CheckResult: Codable, Sendable {
         self.revision = revision
         self.listened = listened
         self.privacy = privacy
+        self.coverage = coverage
+        self.estimate = estimate
     }
 
     public init(from decoder: Decoder) throws {
@@ -156,6 +184,8 @@ public struct CheckResult: Codable, Sendable {
         revision = try c.decodeIfPresent(Int.self, forKey: .revision)
         listened = try c.decodeIfPresent(ListenSummary.self, forKey: .listened)
         privacy = try c.decodeIfPresent(Bool.self, forKey: .privacy)
+        coverage = try c.decodeIfPresent(PrivacyCoverage.self, forKey: .coverage)
+        estimate = try c.decodeIfPresent(PrivacyEstimate.self, forKey: .estimate)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -173,6 +203,8 @@ public struct CheckResult: Codable, Sendable {
         try c.encodeIfPresent(revision, forKey: .revision)
         try c.encodeIfPresent(listened, forKey: .listened)
         try c.encodeIfPresent(privacy, forKey: .privacy)
+        try c.encodeIfPresent(coverage, forKey: .coverage)
+        try c.encodeIfPresent(estimate, forKey: .estimate)
         try c.encode(ok, forKey: .ok)
     }
 }
@@ -182,11 +214,13 @@ extension CheckResult: ReadableResult {
     /// and a line a problem, with the clips it's on.
     public var readableText: String {
         if ranges.isEmpty { return note ?? "Nothing to check." }
+        if let estimate { return estimate.readableText(ranges: ranges, warnings: warnings) }
         let stretches = ranges.map { "\($0.start)-\($0.end)" }.joined(separator: ", ")
         let scanned = cuts.map { "\($0) cut edge\($0 == 1 ? "" : "s")" }
             ?? (privacy == true ? "\(frames) frames read" : frames > 0 ? "\(frames) frames" : "quick: no frames rendered")
         let verdict = problems.isEmpty ? "no problems." : "\(problems.count) problem\(problems.count == 1 ? "" : "s"):"
         var lines = ["Checked \(stretches) (\(scanned)) in \(String(format: "%.1f", seconds)) s: \(verdict)"]
+        if let coverage { lines += coverage.lines }
         // Each put-back offered once: both sides of a join can name the
         // same trim.
         var offered: [EditCommand] = []
@@ -274,6 +308,9 @@ extension TandemService {
         let log = session.review.log
         let (ranges, note) = try checkRanges(request, project: project, log: log)
         let work = try prepareCheck(request, project: project, ranges: ranges, note: note, author: author)
+        // An estimate checks nothing, so it isn't one of the checks the
+        // history keeps.
+        if request.estimate == true { return work }
         let mode: CheckRun.Mode = request.privacy == true ? .privacy : request.listen == true ? .listen : request.cuts == true ? .cuts : request.quick == true ? .quick : .full
         let scope: CheckRun.Scope = request.changed == true ? .changed : request.from == nil && request.to == nil ? .timeline : .stretch
         let covers: [Int]
@@ -292,7 +329,12 @@ extension TandemService {
             let unheard = result.listened?.joins.contains { $0.skipped == "couldn't listen" || $0.skipped == "no transcript" } ?? true
             let ran = mode == .listen && unheard ? .cuts : mode
             let run = CheckRun(scope: scope, mode: ran, ranges: ranges, problems: result.problems.count, found: result.problems.map(CheckRun.Note.init), notes: result.notes.map(CheckRun.Note.init), covers: covers)
-            var record = HistoryRecord(revision: revision, kind: .check, label: run.command, author: author)
+            var label = run.command
+            if mode == .privacy {
+                if request.everyFrame == true { label += " --every-frame" }
+                if request.all == true { label += " --all" }
+            }
+            var record = HistoryRecord(revision: revision, kind: .check, label: label, author: author)
             record.check = run
             history.note(record)
             return result
@@ -327,7 +369,13 @@ extension TandemService {
             if request.quick == true || request.cuts == true || request.listen == true {
                 throw ServiceError(.badRequest, "A privacy check is a check of its own: it doesn't go with quick, cuts or listen.")
             }
-            return try privacyCheck(project: project, ranges: ranges, width: request.width, format: request.format, note: note, author: author, progressID: request.progressID)
+            return try privacyCheck(
+                project: project, ranges: ranges, width: request.width, format: request.format, note: note, reading: request.reading,
+                estimate: request.estimate == true, author: author, progressID: request.progressID
+            )
+        }
+        if request.everyFrame == true || request.all == true || request.estimate == true {
+            throw ServiceError(.badRequest, "everyFrame, all and estimate go with a privacy check (--privacy --every-frame, --all, --estimate); the other checks read every frame already.")
         }
         if request.format != nil {
             throw ServiceError(.badRequest, "format goes with a privacy check (--privacy --format portrait), which reads that layout; the other checks read the main one.")
@@ -515,8 +563,10 @@ extension TandemService {
     }
 
     /// `check --privacy`: reads the frames as export renders them, and finds
-    /// private text. Reads original media at every output frame; a proxy
-    /// can lose the small text that this check needs to see.
+    /// private text. Reads original media, as `reading` says
+    /// (`PrivacyCheck.Reading`); a proxy can lose the small text that this
+    /// check needs to see. With `estimate`, it times a few seconds of what
+    /// it would read instead (`PrivacyEstimate`).
     ///
     /// `format` reads an alternate layout (a Short) in its own frame, as its
     /// export renders it: the screen in a Short's top window can show text
@@ -525,7 +575,10 @@ extension TandemService {
     ///
     /// It publishes `check` events as it reads, with `progressID` as their
     /// `id` when there is one, so the CLI that asked can show how far it's got.
-    func privacyCheck(project: Project, ranges: [TimeRange], width requested: Int?, format: String?, note: String?, author: String = "agent", progressID: String? = nil) throws -> @Sendable () async throws -> CheckResult {
+    func privacyCheck(
+        project: Project, ranges: [TimeRange], width requested: Int?, format: String?, note: String?, reading: PrivacyCheck.Reading = .standard,
+        estimate: Bool = false, author: String = "agent", progressID: String? = nil
+    ) throws -> @Sendable () async throws -> CheckResult {
         let formats = project.settings.alternateFormats
         var layout: OutputFormat?
         if let format {
@@ -555,11 +608,25 @@ extension TandemService {
             let last = ranges.map(\.end).max() ?? .zero
             let progress = CheckProgressPublisher(hub: hub, id: progressID, author: author, format: format, start: ranges.map(\.start).min() ?? .zero, end: last, stretches: ranges.count)
             guard !ranges.isEmpty else {
-                progress.end(.done)
+                if !estimate { progress.end(.done) }
                 return CheckResult(ranges: [], frames: 0, seconds: 0, problems: [], clipNames: [:], note: note, warnings: notices, privacy: true)
             }
             let reader = FrameTextReader(context: renderContext, width: width)
-            let found: (problems: [CheckProblem], notes: [CheckProblem])
+            if estimate {
+                let renderedEnd = try await reader.renderedEnd()
+                let plan = PrivacyCheck.plan(project: project, ranges: ranges, format: format, renderedEnd: renderedEnd, pictures: try await reader.pictures(), reading: reading)
+                let setup = Date().timeIntervalSince(started)
+                let sample = try await Self.timePrivacyRead(plan, reader: reader)
+                return CheckResult(
+                    ranges: ranges, frames: 0, seconds: Date().timeIntervalSince(started), problems: [], clipNames: [:], note: note, warnings: notices,
+                    privacy: true, estimate: PrivacyEstimate(plan: plan, reading: reading, format: format, sample: sample, setup: setup)
+                )
+            }
+            // Progress is the first pass's: the frames read round what it
+            // found after that are a few, and counting them would start
+            // the count again.
+            let passes = PassCounter()
+            let found: PrivacyCheck.Findings
             do {
                 let renderedEnd = try await reader.renderedEnd()
                 // Where it reads to, as `PrivacyCheck.run` works it out: a
@@ -570,8 +637,12 @@ extension TandemService {
                 // Never before where it starts: a stretch of sound alone
                 // after the pictures end has no frames to read.
                 progress.end = max(end, ranges.first?.start ?? .zero)
-                found = try await PrivacyCheck.run(project: project, ranges: ranges, folder: projectFolder, format: format, renderedEnd: renderedEnd) { times, sequential in
-                    try await reader.read(times, sequential: sequential, progress: sequential ? progress.report : nil)
+                let pictures = try await reader.pictures()
+                found = try await PrivacyCheck.run(
+                    project: project, ranges: ranges, folder: projectFolder, format: format, renderedEnd: renderedEnd, pictures: pictures, reading: reading
+                ) { times, sequential in
+                    let first = sequential && passes.next() == 0
+                    return try await reader.read(times, sequential: sequential, progress: first ? progress.report : nil)
                 }
             } catch {
                 progress.end(.failed)
@@ -587,9 +658,63 @@ extension TandemService {
             // first, and widen, before applying it.
             return CheckResult(
                 ranges: ranges, frames: reader.framesRead, seconds: Date().timeIntervalSince(started), problems: found.problems, notes: found.notes,
-                clipNames: names, note: note, warnings: notices, revision: found.problems.isEmpty ? nil : revision, privacy: true
+                clipNames: names, note: note, warnings: notices, revision: found.problems.isEmpty ? nil : revision, privacy: true,
+                coverage: PrivacyCoverage(plan: found.plan, reading: reading, edgeFrames: found.edgeFrames)
             )
         }
+    }
+
+    /// Reads about 10 s of what a privacy check would read, as it would
+    /// (stretches side by side, each from its own place in the video), and
+    /// times it: `tandem check --privacy --estimate`. Vision is woken with
+    /// a frame first, as its first read can take half a minute after an
+    /// install to get its model ready.
+    static func timePrivacyRead(_ plan: PrivacyCheck.ReadPlan, reader: FrameTextReader) async throws -> PrivacyEstimate.Sample {
+        let windows = TimeRange.union(privacySampleWindows(plan))
+        let times = plan.times.filter { time in windows.contains { $0.contains(time) } }
+        guard let first = times.first else { return PrivacyEstimate.Sample(seconds: 0, frames: 0, took: 0) }
+        let waking = Date()
+        _ = try await reader.read([first], sequential: true)
+        let warmup = Date().timeIntervalSince(waking)
+        let started = Date()
+        let frames = try await reader.read(times, sequential: true)
+        let took = Date().timeIntervalSince(started)
+        // A read that failed went faster than a real one would.
+        if frames.count < times.count {
+            throw RenderError.media("The privacy estimate's sample read came back short (\(frames.count) of \(times.count) frames), so there's no estimate.")
+        }
+        if let failure = frames.first(where: { $0.recognitionError != nil }) {
+            throw RenderError.media("Text recognition failed at \(failure.time) in the privacy estimate's sample read: \(failure.recognitionError!).")
+        }
+        // The video it went through: the parts of the windows it would
+        // read, so a sample of all of it scales by one.
+        let seconds = windows.reduce(0.0) { total, window in
+            total + plan.regions.reduce(0.0) { $0 + ($1.intersection(window)?.duration.seconds ?? 0) }
+        }
+        return PrivacyEstimate.Sample(seconds: seconds, frames: times.count, took: took, warmup: warmup)
+    }
+
+    /// Where `timePrivacyRead` reads: four windows of 2.5 s spread evenly
+    /// through what the check would read, or all of it when that's 10 s or
+    /// less.
+    static func privacySampleWindows(_ plan: PrivacyCheck.ReadPlan) -> [TimeRange] {
+        let window = Time(seconds: 2.5), count = 4
+        let total = plan.readDuration
+        guard total > window.scaled(by: Double(count)) else { return plan.regions }
+        var windows: [TimeRange] = []
+        for index in 0..<count {
+            // Where this window's middle is, counting only what's read.
+            var at = total.scaled(by: (Double(index) + 0.5) / Double(count))
+            for region in plan.regions {
+                guard at >= region.duration else {
+                    let start = max(region.start, region.start + at - window.scaled(by: 0.5))
+                    windows.append(TimeRange(start: start, end: min(region.end, start + window)))
+                    break
+                }
+                at = at - region.duration
+            }
+        }
+        return windows
     }
 
     /// What the check hears said, for dead air: the words `tandem pauses`

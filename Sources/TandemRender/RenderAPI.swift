@@ -79,6 +79,18 @@ public struct RenderContext: Sendable {
     }
 }
 
+/// A video clip's picture as the composition has it: the file's size,
+/// turned upright, and whether its codec carries no alpha.
+public struct PlacedPicture: Equatable, Sendable {
+    public var size: CGSize
+    public var opaque: Bool
+
+    public init(size: CGSize, opaque: Bool) {
+        self.size = size
+        self.opaque = opaque
+    }
+}
+
 public struct BuiltComposition: @unchecked Sendable {
     public var composition: AVComposition
     public var videoComposition: AVVideoComposition
@@ -94,6 +106,10 @@ public struct BuiltComposition: @unchecked Sendable {
     /// The gain each audio composition track's tap applies, in the order
     /// of the audio mix's inputs.
     var audioGains: [TrackGain] = []
+    /// The picture each video clip draws, by clip ID, as it was placed: a
+    /// clip with none draws nothing (its file is missing, or can't be
+    /// decoded and has no converted copy).
+    public var pictures: [String: PlacedPicture] = [:]
 
     public init(composition: AVComposition, videoComposition: AVVideoComposition, audioMix: AVAudioMix, renderSize: CGSize, duration: Time, warnings: [String] = []) {
         self.composition = composition

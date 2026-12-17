@@ -43,14 +43,14 @@ public final class CheckFollower: @unchecked Sendable {
         return ServiceError(.interrupted, "The Tandem API stopped answering before the privacy check finished: \(Self.reach(progress)). It only reports what it found at the end, so run it again, or in sections with --from and --to.")
     }
 
-    /// `read 40% (12000 of 30000 frames), every frame to 6:40 of 16:40`,
+    /// `read 40% (12000 of 30000 frames), up to 6:40 of 16:40`,
     /// or `of 2:00-4:00` for a stretch.
     static func reach(_ progress: CheckProgress) -> String {
         guard progress.frames > 0 else { return "it hadn't started reading frames" }
         var text = "read \(progress.percent)% (\(progress.read) of \(progress.frames) frames)"
         if let readTo = progress.readTo {
             let span = progress.start > .zero ? "\(clock(progress.start))-\(clock(progress.end))" : clock(progress.end)
-            text += ", every frame to \(clock(readTo)) of \(span)"
+            text += ", up to \(clock(readTo)) of \(span)"
         }
         return text
     }

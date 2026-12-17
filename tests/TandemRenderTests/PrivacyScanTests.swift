@@ -42,9 +42,11 @@ final class PrivacyScanTests: XCTestCase {
         var opaqueVideoClipIDs: Set<String> = ["clip_screen"]
         var visibleClipIDs: Set<String> = ["clip_screen", "clip_card", "clip_early_card"]
         private(set) var asked = 0
+        private(set) var askedTimes: [Time] = []
 
         func read(_ times: [Time]) -> [ReadFrame] {
             asked += times.count
+            askedTimes += times
             return times.map { time in
                 var frame = ReadFrame(
                     time: time,
@@ -58,7 +60,9 @@ final class PrivacyScanTests: XCTestCase {
         }
     }
 
-    func run(_ project: Project, _ reader: FakeReader, from: Double = 0, to: Double = 60) async throws -> (problems: [CheckProblem], notes: [CheckProblem]) {
+    /// Every frame of everything unless `reading` says otherwise, as most
+    /// of these are about what's made of a frame, not which are read.
+    func run(_ project: Project, _ reader: FakeReader, from: Double = 0, to: Double = 60, reading: PrivacyCheck.Reading = .everything) async throws -> PrivacyCheck.Findings {
         // These model-only frames represent opaque RGB video, apart from
         // the explicit alpha/cutout/translucency cases in each fixture.
         reader.opaqueVideoClipIDs = Set(project.videoTracks.flatMap(\.clips).filter { clip in
@@ -66,15 +70,18 @@ final class PrivacyScanTests: XCTestCase {
             return item.kind == .video && !item.hasAlpha
         }.map(\.id))
         reader.visibleClipIDs = Set(project.videoTracks.flatMap(\.clips).map(\.id))
-        return try await PrivacyCheck.run(project: project, ranges: [TimeRange(start: t(from), end: t(to))], folder: nil) { times, _ in reader.read(times) }
+        return try await PrivacyCheck.run(project: project, ranges: [TimeRange(start: t(from), end: t(to))], folder: nil, reading: reading) { times, _ in reader.read(times) }
     }
 
     func frame(_ n: Int) -> Time { Time(seconds: Double(n) / 30) }
 
+    /// `--every-frame` (#135): text shown for under half a second inside
+    /// one picture is still found. A sampled read can miss it
+    /// (`testASampledReadCanMissTextFlashingInsideOnePicture`).
     func testAnExposureEntirelyBetweenHalfSecondSamplesIsFound() async throws {
         let reader = FakeReader()
         reader.shows = [(t(0.1), t(0.3), ReadLine(text: "jane@example.com", box: CGRect(x: 0.2, y: 0.3, width: 0.3, height: 0.02)))]
-        let found = try await run(project(), reader, to: 1)
+        let found = try await run(project(), reader, to: 1, reading: .everything)
         XCTAssertEqual(found.problems.count, 1)
         XCTAssertEqual(found.problems.first?.start, t(0.1))
         XCTAssertEqual(found.problems.first?.end, t(0.3))
@@ -409,7 +416,7 @@ final class PrivacyScanTests: XCTestCase {
         // the half-second samples at both ends.
         let email = ReadLine(text: "Owner  jane@example.com  Admin", box: CGRect(x: 0.2, y: 0.3, width: 0.3, height: 0.02))
         reader.shows = [(frame(301), frame(453), email)]
-        let found = try await run(project(), reader)
+        let found = try await run(project(), reader, reading: .everything)
 
         XCTAssertEqual(found.problems.count, 1)
         let problem = try XCTUnwrap(found.problems.first)
