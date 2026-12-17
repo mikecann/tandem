@@ -289,7 +289,7 @@ public final class ProjectClient: @unchecked Sendable {
                 }
             } else {
                 do {
-                    guard call.needsAnalysis else { return try await runHeadless(call) }
+                    guard call.needsAnalysis else { return try await runHeadless(call, onEvent: onEvent) }
                     if let result = try await runHosting(call, onEvent: onEvent) { return result }
                     // The app asked for the project: wait there for what's
                     // left, giving it time to open the project first.
@@ -309,11 +309,32 @@ public final class ProjectClient: @unchecked Sendable {
     private func remote<C: ServiceCall>(_ call: C, port: Int, token: String, onEvent: (@Sendable (ServiceEvent) -> Void)?) async throws -> C.Result {
         let client = TandemHTTPClient(port: port, token: token, author: author)
         guard let onEvent else { return try await client.call(call) }
-        let follower = Task {
-            for try await event in client.events() { onEvent(event) }
-        }
+        let cursor = EventCursor()
+        let follower = Task { await Self.follow(client, cursor: cursor, onEvent: onEvent) }
         defer { follower.cancel() }
+        // The call's first events can come within milliseconds (a short
+        // privacy check's), so start it once the server is listening for
+        // us, or after a couple of seconds whatever happens.
+        let waitUntil = Date().addingTimeInterval(2)
+        while !cursor.isOpen, Date() < waitUntil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         return try await client.call(call)
+    }
+
+    /// Hands the owner's events to `onEvent` until cancelled. A call can
+    /// run for half an hour, so when the stream drops it opens it again,
+    /// asking for what it missed.
+    private static func follow(_ client: TandemHTTPClient, cursor: EventCursor, onEvent: @escaping @Sendable (ServiceEvent) -> Void) async {
+        while !Task.isCancelled {
+            do {
+                for try await event in client.events(after: cursor.seq, onOpen: { cursor.open(at: $0) }) {
+                    cursor.saw(event.seq)
+                    onEvent(event)
+                }
+            } catch {}
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
     }
 
     /// With nothing holding the project, a call that waits on background
@@ -401,17 +422,24 @@ public final class ProjectClient: @unchecked Sendable {
         }
     }
 
-    private func runHeadless<C: ServiceCall>(_ call: C) async throws -> C.Result {
+    /// `onEvent` gets the service's events while the call runs (a privacy
+    /// check's progress), as it would from the app.
+    private func runHeadless<C: ServiceCall>(_ call: C, onEvent: (@Sendable (ServiceEvent) -> Void)? = nil) async throws -> C.Result {
         let context = CallContext(author: author)
         if let deferred = call as? any DeferredServiceCall {
-            let work = try HeadlessPool.shared.with(projectURL, analysis: analysis, renderer: renderer, fontInstaller: fontInstaller) { service in
-                try Self.prepare(deferred, on: service, context: context)
+            let (work, events) = try HeadlessPool.shared.with(projectURL, analysis: analysis, renderer: renderer, fontInstaller: fontInstaller) { service in
+                (try Self.prepare(deferred, on: service, context: context), service.events)
             }
-            // The project is closed again while the render runs.
+            // The project is closed again while the render runs; its events
+            // still reach whoever observes them.
+            let stop = onEvent.map { events.observe($0) }
+            defer { stop?() }
             return try await work() as! C.Result
         }
         let service = try HeadlessPool.shared.acquire(projectURL, analysis: analysis, renderer: renderer, fontInstaller: fontInstaller)
         defer { HeadlessPool.shared.release(projectURL) }
+        let stop = onEvent.map { service.events.observe($0) }
+        defer { stop?() }
         return try await call.run(on: service, context: context)
     }
 
@@ -497,6 +525,29 @@ public final class ProjectClient: @unchecked Sendable {
             continuation.onTermination = { _ in task.cancel() }
         }
     }
+}
+
+/// Where an event stream got to, so a stream opened again asks for what
+/// it missed.
+final class EventCursor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var last: Int?
+
+    var isOpen: Bool { lock.withLock { opened } }
+    var seq: Int? { lock.withLock { last } }
+
+    /// The server's newest event when it said hello: the first time, it's
+    /// where this stream starts. A server that started again (a new app)
+    /// counts from 1, so after that its events are all new.
+    func open(at seq: Int?) {
+        lock.withLock {
+            if !opened { last = seq }
+            opened = true
+        }
+    }
+
+    func saw(_ seq: Int) { lock.withLock { last = seq } }
 }
 
 /// A flag set from any thread.

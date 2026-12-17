@@ -20,10 +20,13 @@ public final class CheckFollower: @unchecked Sendable {
     public func lines(for event: ServiceEvent) -> [String] {
         guard event.kind == .check, let progress = event.check, progress.id == id else { return [] }
         return lock.withLock {
+            // Fewer frames read than before: the CLI sent it again (the
+            // app went away and came back), so it's counting from the start.
+            if let latest, progress.read < latest.read { step = -1 }
             latest = progress
             guard progress.state == .running else { return [] }
             let now = Int((progress.fraction * 10).rounded(.down))
-            guard now > step, now < 10 else { return [] }
+            guard now > step, now < 10, progress.frames > 0 else { return [] }
             step = now
             return ["Privacy check: \(Self.reach(progress))."]
         }
@@ -40,6 +43,7 @@ public final class CheckFollower: @unchecked Sendable {
     /// `read 40% (12000 of 30000 frames), every frame to 6:40 of 16:40`,
     /// or `of 2:00-4:00` for a stretch.
     static func reach(_ progress: CheckProgress) -> String {
+        guard progress.frames > 0 else { return "it hadn't started reading frames" }
         var text = "read \(Int((progress.fraction * 100).rounded(.down)))% (\(progress.read) of \(progress.frames) frames)"
         if let readTo = progress.readTo {
             let span = progress.start > .zero ? "\(clock(progress.start))-\(clock(progress.end))" : clock(progress.end)

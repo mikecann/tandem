@@ -69,8 +69,9 @@ public final class TandemHTTPClient: @unchecked Sendable {
     }
 
     /// Server-sent events from `GET /v1/watch`, until the server stops or
-    /// the consumer stops iterating.
-    public func events(after seq: Int? = nil) -> AsyncThrowingStream<ServiceEvent, Error> {
+    /// the consumer stops iterating. `onOpen` hears the server's `hello`,
+    /// with the newest event's sequence number: by then it's listening.
+    public func events(after seq: Int? = nil, onOpen: (@Sendable (_ seq: Int?) -> Void)? = nil) -> AsyncThrowingStream<ServiceEvent, Error> {
         var request = URLRequest(url: baseURL.appendingPathComponent("v1/watch"))
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -89,8 +90,10 @@ public final class TandemHTTPClient: @unchecked Sendable {
                     }
                     var parser = SSEParser()
                     for try await line in bytes.lines {
-                        if let message = parser.feed(line), message.event != "hello",
-                           let event = try? ServiceJSON.decoder().decode(ServiceEvent.self, from: Data(message.data.utf8)) {
+                        guard let message = parser.feed(line) else { continue }
+                        if message.event == "hello" {
+                            onOpen?(Self.helloSeq(message.data))
+                        } else if let event = try? ServiceJSON.decoder().decode(ServiceEvent.self, from: Data(message.data.utf8)) {
                             continuation.yield(event)
                         }
                     }
@@ -101,6 +104,11 @@ public final class TandemHTTPClient: @unchecked Sendable {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    static func helloSeq(_ data: String) -> Int? {
+        struct Hello: Decodable { var seq: Int? }
+        return (try? JSONDecoder().decode(Hello.self, from: Data(data.utf8)))?.seq
     }
 
     private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {

@@ -236,9 +236,10 @@ tandem check --privacy
 ```
 
 It reads every frame, so a long video takes a while: over half an hour for
-17 minutes of 4K. Let it run as one check. It has no time limit, prints
-how far it has read every 10% (on stderr), and if the app stops answering
-part way it says how far it got.
+17 minutes of 4K. Let it run as one check rather than in sections: it waits
+as long as an export does, prints how far it has read every 10% (on
+stderr, not with `--json`), and if the app stops answering part way it
+says how far it got.
 
 Recognised private-looking text stays a finding even where a title contains
 the same words. A title's transparent padding cannot prove where OCR's glyphs

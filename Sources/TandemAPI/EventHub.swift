@@ -90,7 +90,9 @@ public struct CheckProgress: Codable, Equatable, Sendable {
     /// Output frames read so far, of `frames`.
     public var read: Int
     public var frames: Int
-    /// Every frame before this has been read; nil once all have.
+    /// Every frame before this has been read; nil once all have, and
+    /// when it reads more than one stretch (`--changed`), where the time
+    /// between them isn't read at all.
     public var readTo: Time?
     /// The start and end of what it's reading.
     public var start: Time
@@ -110,7 +112,11 @@ public struct CheckProgress: Codable, Equatable, Sendable {
         self.state = state
     }
 
-    public var fraction: Double { frames > 0 ? min(1, Double(read) / Double(frames)) : 1 }
+    /// How much it has read, 0 to 1: 0 until it knows how many frames.
+    public var fraction: Double {
+        guard frames > 0 else { return state == .done ? 1 : 0 }
+        return min(1, Double(read) / Double(frames))
+    }
 }
 
 /// Fans service events out to watchers and keeps the recent ones so a
@@ -124,6 +130,7 @@ public final class EventHub: @unchecked Sendable {
     private let changeCapacity = 200
     private var nextSeq = 1
     private var subscribers: [UUID: AsyncStream<ServiceEvent>.Continuation] = [:]
+    private var observers: [UUID: @Sendable (ServiceEvent) -> Void] = [:]
     private let capacity: Int
 
     public init(capacity: Int = 500) {
@@ -158,9 +165,24 @@ public final class EventHub: @unchecked Sendable {
             if changes.count > changeCapacity { changes.removeFirst(changes.count - changeCapacity) }
         }
         let targets = Array(subscribers.values)
+        let watching = Array(observers.values)
         lock.unlock()
         for continuation in targets { continuation.yield(event) }
+        for observer in watching { observer(event) }
         return event
+    }
+
+    /// Calls `handler` with each event from now on, on the thread that
+    /// publishes it, until the function it returns is called. Unlike a
+    /// stream, nothing is still waiting to be handed over once that returns,
+    /// so a headless check's caller hears all of its progress.
+    public func observe(_ handler: @escaping @Sendable (ServiceEvent) -> Void) -> @Sendable () -> Void {
+        let id = UUID()
+        lock.withLock { observers[id] = handler }
+        return { [weak self] in
+            guard let self else { return }
+            self.lock.withLock { _ = self.observers.removeValue(forKey: id) }
+        }
     }
 
     /// Recent edits, undos, redos and reloads, oldest first.

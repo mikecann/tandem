@@ -9,11 +9,13 @@ final class ReadProgressTests: XCTestCase {
         let pieces = [[t(0), t(1)], [t(10), t(11), t(12)], [t(20)]]
         let reports = LockedReports()
         let tally = ReadTally(pieces: pieces) { reports.append($0) }
+        tally.start()
         tally.finished(1)
         tally.finished(0)
         tally.finished(1)
         tally.finished(2)
         XCTAssertEqual(reports.value, [
+            ReadProgress(read: 0, total: 6, readTo: t(0)),
             ReadProgress(read: 3, total: 6, readTo: t(0)),
             ReadProgress(read: 5, total: 6, readTo: t(20)),
             ReadProgress(read: 5, total: 6, readTo: t(20)),

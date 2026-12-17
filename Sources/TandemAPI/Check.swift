@@ -560,7 +560,7 @@ extension TandemService {
             // A stretch to the project's end reads on to where export ends.
             let last = ranges.map(\.end).max()!
             let end = last >= project.duration ? max(last, renderedEnd) : last
-            let progress = CheckProgressPublisher(hub: hub, id: progressID, author: author, format: format, start: ranges.map(\.start).min()!, end: end)
+            let progress = CheckProgressPublisher(hub: hub, id: progressID, author: author, format: format, start: ranges.map(\.start).min()!, end: end, stretches: ranges.count)
             let found: (problems: [CheckProblem], notes: [CheckProblem])
             do {
                 found = try await PrivacyCheck.run(project: project, ranges: ranges, folder: projectFolder, format: format, renderedEnd: renderedEnd) { times, sequential in
@@ -693,11 +693,13 @@ final class CheckProgressPublisher: @unchecked Sendable {
     private let lock = NSLock()
     private var last: CheckProgress
     private var step = -1
+    private let stretches: Int
 
-    init(hub: EventHub, id: String?, author: String, format: String?, start: Time, end: Time) {
+    init(hub: EventHub, id: String?, author: String, format: String?, start: Time, end: Time, stretches: Int) {
         self.hub = hub
         self.author = author
-        last = CheckProgress(id: id ?? "check_" + UUID().uuidString.prefix(8).lowercased(), read: 0, frames: 0, readTo: start, start: start, end: end, format: format)
+        self.stretches = stretches
+        last = CheckProgress(id: id ?? "check_" + UUID().uuidString.prefix(8).lowercased(), read: 0, frames: 0, readTo: stretches == 1 ? start : nil, start: start, end: end, format: format)
     }
 
     var report: @Sendable (ReadProgress) -> Void {
@@ -705,7 +707,7 @@ final class CheckProgressPublisher: @unchecked Sendable {
             let event: CheckProgress? = lock.withLock {
                 last.read = progress.read
                 last.frames = progress.total
-                last.readTo = progress.readTo
+                last.readTo = stretches == 1 ? progress.readTo : nil
                 let now = Int((last.fraction * 100).rounded(.down))
                 guard now > step else { return nil }
                 step = now
@@ -719,6 +721,7 @@ final class CheckProgressPublisher: @unchecked Sendable {
         let event: CheckProgress = lock.withLock {
             last.state = state
             if state == .done { last.read = last.frames; last.readTo = nil }
+            if stretches != 1 { last.readTo = nil }
             return last
         }
         publish(event)

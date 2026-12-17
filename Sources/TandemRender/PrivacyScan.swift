@@ -83,6 +83,11 @@ final class ReadTally: @unchecked Sendable {
         total = pieces.reduce(0) { $0 + $1.count }
     }
 
+    /// Reports nothing read yet, with how many frames there are to read.
+    func start() {
+        lock.withLock { report(ReadProgress(read: 0, total: total, readTo: pieces.first?.first)) }
+    }
+
     /// Reports under the lock, so the reports come in order.
     func finished(_ index: Int) {
         lock.withLock {
@@ -218,18 +223,20 @@ public final class FrameTextReader: @unchecked Sendable {
         guard !tracks.isEmpty else { return [] }
         // Pieces of up to 10 s, a few read at once like check's scan: most of
         // the time is Vision reading a frame full of text, about a second.
-        var pieces: [[Time]] = []
+        var grouped: [[Time]] = []
         for time in times.sorted() {
-            if let first = pieces.last?.first, let last = pieces.last?.last, time - first < Time(seconds: 10), time - last < Time(seconds: 2) {
-                pieces[pieces.count - 1].append(time)
+            if let first = grouped.last?.first, let last = grouped.last?.last, time - first < Time(seconds: 10), time - last < Time(seconds: 2) {
+                grouped[grouped.count - 1].append(time)
             } else {
-                pieces.append([time])
+                grouped.append([time])
             }
         }
+        let pieces = grouped
         let source = Unchecked((built: built, tracks: tracks))
         let ranges = pieces.map { TimeRange(start: $0.first!, end: $0.last!) }
         let byStart = Dictionary(zip(ranges.map(\.start.flicks), pieces.indices), uniquingKeysWith: { a, _ in a })
         let tally = progress.map { ReadTally(pieces: pieces, report: $0) }
+        tally?.start()
         let frames = try await FrameScanner.inParallel(ranges, limit: 4) { [self] range in
             try Task.checkCancellation()
             let index = byStart[range.start.flicks]
