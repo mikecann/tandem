@@ -659,15 +659,15 @@ final class PrivacyScanTests: XCTestCase {
             return true
         }
         let cg = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
-        // On the Neural Engine, and on the CPU the fallback uses.
-        for onCPU in [false, true] {
-            let frame = try FrameTextReader.perform(cg, at: .zero, onCPU: onCPU)
-            XCTAssertTrue(frame.lines.contains { $0.text.contains("jane@example.com") }, "onCPU \(onCPU): \(frame.lines.map(\.text))")
+        // As the check reads it (the Neural Engine, falling back to the
+        // CPU), and on the CPU the fallback uses.
+        for (name, frame) in [("recognise", FrameTextReader.recognise(cg, at: .zero)), ("CPU", try FrameTextReader.perform(cg, at: .zero, onCPU: true))] {
+            XCTAssertNil(frame.recognitionError, name)
+            XCTAssertTrue(frame.lines.contains { $0.text.contains("jane@example.com") }, "\(name): \(frame.lines.map(\.text))")
             let line = try XCTUnwrap(frame.lines.first { $0.text.contains("jane@") })
             XCTAssertEqual(line.box.midY, 115.0 / 720, accuracy: 0.03, "from the top")
-            XCTAssertEqual(frame.codes.count, 1, "onCPU \(onCPU)")
+            XCTAssertEqual(frame.codes.count, 1, name)
         }
-        XCTAssertNil(FrameTextReader.recognise(cg, at: .zero).recognitionError)
     }
 
     /// The app, open since the morning of 17 Dec 2026, lost the Neural

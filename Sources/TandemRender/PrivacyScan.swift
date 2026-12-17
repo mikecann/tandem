@@ -290,9 +290,11 @@ public final class FrameTextReader: @unchecked Sendable {
         text.recognitionLanguages = ["en-US"]
         let codes = VNDetectBarcodesRequest()
         if onCPU {
-            let cpu = MLComputeDevice.allComputeDevices.first { if case .cpu = $0 { return true } else { return false } }
+            // The CPU each stage offers. A stage with none keeps Vision's
+            // own choice, and if that fails the frame fails as before.
             for request in [text, codes] as [VNRequest] {
-                for stage in try request.supportedComputeStageDevices.keys {
+                for (stage, devices) in try request.supportedComputeStageDevices {
+                    guard let cpu = devices.first(where: { if case .cpu = $0 { return true } else { return false } }) else { continue }
                     request.setComputeDevice(cpu, for: stage)
                 }
             }
