@@ -155,6 +155,51 @@ final class HandbackGateTests: XCTestCase {
         XCTAssertTrue(HandbackGate.judge(records: [edit(5), edit(6), check(6, covers: [5, 6])], log: log, project: project, answers: [], cutsMatter: false).passes)
     }
 
+    /// The SF Hallway Short (22 Dec 2026): a mark pinned 9.51 s before a
+    /// clip that later trims brought to 9.24 s sat at -0.27 s, so a check of
+    /// the whole timeline "missed" its batch, and always would have.
+    func testACheckOfTheWholeTimelineCoversMarksPastEitherEnd() {
+        var project = Project.standard(name: "Ends")
+        let camera = project.videoTracks[1].id
+        project.videoTracks[1].clips = [
+            Clip(id: "clip_cam1", content: .solid(color: .black), start: .zero, duration: t(9.24)),
+            Clip(id: "clip_cam2", content: .solid(color: .black), start: t(9.24), duration: t(14.75))
+        ]
+        func removal(_ offset: Double) -> ReviewRemoval {
+            ReviewRemoval(trackID: camera, time: .zero, duration: t(14), anchorClipID: "clip_cam2", anchorEdge: .start, offset: t(offset), from: ["clip_gone"])
+        }
+        func covered(_ marks: [ReviewRemoval], from: Double, to: Double, takeCutsOnly: Bool = false) -> [Int] {
+            var changes = ReviewChanges()
+            changes.removals = marks
+            let log = ReviewLog(entries: [ReviewEntry(revision: 5, label: "Keep only this question", author: "claude", date: Date(), changes: changes)])
+            return CheckRun.covered(by: [TimeRange(start: t(from), end: t(to))], log: log, in: project, takeCutsOnly: takeCutsOnly)
+        }
+        XCTAssertEqual(removal(-9.51).time(in: project), .zero, "nothing plays before the start")
+        XCTAssertEqual(removal(15.25).time(in: project), t(23.99), "or after the end")
+        let marks = [removal(-9.51), removal(15.25)]
+        XCTAssertEqual(covered(marks, from: 0, to: 23.99), [5])
+        XCTAssertEqual(covered(marks, from: 0, to: 23.99, takeCutsOnly: true), [5])
+        // A stretch nobody checked still counts, at either end and between.
+        // The gap behind a mark past the start is anywhere up to its anchor.
+        for cuts in [false, true] {
+            XCTAssertEqual(covered([removal(-9.51)], from: 1, to: 23.99, takeCutsOnly: cuts), [])
+            XCTAssertEqual(covered([removal(-9.51)], from: 0, to: 1, takeCutsOnly: cuts), [])
+            XCTAssertEqual(covered([removal(-9.51)], from: 0, to: 9.24, takeCutsOnly: cuts), [5])
+        }
+        XCTAssertEqual(covered([removal(15.25)], from: 0, to: 22), [])
+        XCTAssertEqual(covered(marks + [removal(2)], from: 0, to: 10), [])
+
+        // `check --changed` reads that stretch, and playing it from the
+        // first tick reviews it.
+        var changes = ReviewChanges()
+        changes.removals = [removal(-9.51)]
+        var log = ReviewLog(entries: [ReviewEntry(revision: 5, label: "Keep only this question", author: "claude", date: Date(), changes: changes)])
+        XCTAssertEqual(log.changedRegions(in: project), [TimeRange(start: .zero, end: t(9.24))])
+        XCTAssertFalse(log.markWatched([TimeRange(start: t(1), end: t(20))], in: project))
+        XCTAssertFalse(log.markWatched([TimeRange(start: .zero, end: t(1))], in: project))
+        XCTAssertTrue(log.markWatched([TimeRange(start: t(0.017), end: t(10))], in: project))
+    }
+
     func testEveryNoteIsAnsweredOrGone() {
         let deadAir = CheckRun.Note(kind: "deadAir", start: t(236), end: t(237), message: "Dead air: 0.80 s with nothing said.")
         let broll = CheckRun.Note(kind: "littleBRoll", start: t(60), end: t(300), message: "Little B-roll.")
