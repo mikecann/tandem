@@ -137,7 +137,7 @@ public struct CheckRun: Codable, Equatable, Sendable {
             ranges.contains { $0.start - slack <= start && end <= $0.end + slack }
         }
         if takeCutsOnly {
-            return HandbackGate.takeCuts(log, in: project).filter { _, times in times.allSatisfy { inside($0, $0) } }.keys.sorted()
+            return HandbackGate.takeCuts(log, in: project).filter { _, cuts in cuts.allSatisfy { inside($0.start, $0.end) } }.keys.sorted()
         }
         var spans: [Int: [(Time, Time)]] = [:]
         for change in log.changes(in: project) { spans[change.entry.revision, default: []].append((change.start, change.end)) }
@@ -214,15 +214,15 @@ public enum HandbackGate {
         public var passes: Bool { needs.isEmpty && unanswered.isEmpty && unansweredProblems.isEmpty }
     }
 
-    /// The cuts each waiting batch made in the take, where they are now:
-    /// a ripple delete or trim on a `cut` track takes a stretch out of it.
-    public static func takeCuts(_ log: ReviewLog, in project: Project) -> [Int: [Time]] {
+    /// The cuts each waiting batch made in the take, where they are now
+    /// (`ReviewRemoval.stretch`): a ripple delete or trim on a `cut` track takes a stretch out of it.
+    public static func takeCuts(_ log: ReviewLog, in project: Project) -> [Int: [TimeRange]] {
         guard !log.entries.isEmpty else { return [:] }
         let take = Set(project.allTracks.filter { $0.rippleMode == .cut }.map(\.id))
-        var found: [Int: [Time]] = [:]
+        var found: [Int: [TimeRange]] = [:]
         for entry in log.entries {
             for removal in entry.removals where removal.duration > .zero && take.contains(removal.trackID) {
-                found[entry.revision, default: []].append(removal.time(in: project))
+                found[entry.revision, default: []].append(removal.stretch(in: project))
             }
         }
         return found

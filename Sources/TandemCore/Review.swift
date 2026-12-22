@@ -90,8 +90,30 @@ public struct ReviewRemoval: Codable, Equatable, Sendable {
     /// piece used to sit, which is now time that isn't there: the marks
     /// floated off past the last frame, where play can't reach to clear
     /// them. What was cut is cut from the end, so the mark goes there.
+    ///
+    /// Nor before the start: trims can bring an anchor closer to it than
+    /// the offset back from it reaches (`stretch`).
     private func time(anchor clip: Clip?, end: Time) -> Time {
-        min(position(anchor: clip), end)
+        max(min(position(anchor: clip), end), .zero)
+    }
+
+    /// What has to be checked to have checked this removal: the mark. One
+    /// that would sit before the start no longer says where its gap is, only
+    /// that it's between there and its anchor, so it's all of that. (Left at
+    /// -0.27 s, no check could cover it and its batch was never handed back;
+    /// held at zero alone, a check of the first second would do.)
+    public func stretch(in project: Project) -> TimeRange {
+        stretch(anchor: anchorClipID.flatMap { project.clip($0) }, end: project.duration)
+    }
+
+    func stretch(clips: [String: Clip], end: Time) -> TimeRange {
+        stretch(anchor: anchorClipID.flatMap { clips[$0] }, end: end)
+    }
+
+    private func stretch(anchor clip: Clip?, end: Time) -> TimeRange {
+        let mark = time(anchor: clip, end: end)
+        guard let clip, position(anchor: clip) < .zero else { return TimeRange(start: mark, end: mark) }
+        return TimeRange(start: .zero, end: min(anchorEdge == .end ? clip.end : clip.start, end))
     }
 
     /// Where the mark would be with the end not in the way. Re-pinning a
@@ -484,8 +506,8 @@ extension ReviewLog {
                 found.append(Change(subject: .transition(id), start: span.start, end: span.end, entry: entry))
             }
             for removal in entry.removals {
-                let time = removal.time(clips: clips, end: end)
-                found.append(Change(subject: .removal(trackID: removal.trackID), start: time, end: time, entry: entry))
+                let stretch = removal.stretch(clips: clips, end: end)
+                found.append(Change(subject: .removal(trackID: removal.trackID), start: stretch.start, end: stretch.end, entry: entry))
             }
         }
         return found
@@ -549,7 +571,11 @@ extension ReviewLog {
             // so reaching the end is enough there, give or take a frame or
             // two, as play can stop just short of the last one. A cut just
             // before the end still has to be reached.
+            // One that's a whole stretch (`ReviewRemoval.stretch`) is watched
+            // like a clip.
             entry.removals.removeAll { removal in
+                let stretch = removal.stretch(clips: clips, end: end)
+                if stretch.start < stretch.end { return covered(stretch.start, stretch.end) }
                 let at = removal.time(clips: clips, end: end)
                 let reach = Time(seconds: 0.25)
                 let slack = Time(seconds: 0.1)
