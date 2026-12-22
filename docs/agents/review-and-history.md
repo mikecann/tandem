@@ -517,7 +517,9 @@ engine failing at one join still hears the rest, and on macOS 26
 SpeechAnalyzer hears the joins Bark missed; Bark failing two joins in a row hands the rest over to
 SpeechAnalyzer too. Bark's encoder loads on the CPU when the Neural Engine
 can't compile it (it needs about 2 GB free on disk), and a warning says so,
-since it's slower and can hear a little differently. "E5RT encountered an
+since it's slower and can hear a little differently. Checks started
+together take turns loading it, so the first after an update can wait while
+another compiles. "E5RT encountered an
 STL exception ... zero shape error" on stderr is CoreML loading Bark's
 preprocessor, once a process: harmless, what's heard is the same. In `--json`, `listened` has `engine`, `heard` and `cached` (how
 many joins were heard this time and how many came from the cache),

@@ -48,6 +48,63 @@ final class BarkTranscriptionTests: TempFolderTestCase {
         XCTAssertEqual(tried, [.cpuOnly])
     }
 
+    /// Processes compiling the encoder at once break each other's compile
+    /// (22 Dec 2026), so they take turns. Each `open` is its own holder to
+    /// `flock`, so threads here stand in for processes.
+    func testModelLoadsTakeTurnsAndNeverWaitForever() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bark-lock-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("load.lock")
+        final class Count: @unchecked Sendable {
+            let lock = NSLock()
+            var loading = 0, most = 0, loads = 0
+        }
+        let count = Count()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    try await BarkLoadLock.hold(file) {
+                        count.lock.withLock { count.loading += 1; count.most = max(count.most, count.loading); count.loads += 1 }
+                        usleep(50_000)
+                        count.lock.withLock { count.loading -= 1 }
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+        XCTAssertEqual(count.loads, 4)
+        XCTAssertEqual(count.most, 1, "one at a time")
+
+        struct Failed: Error {}
+        do {
+            try await BarkLoadLock.hold(file) { throw Failed() }
+            XCTFail("the load's own error comes through")
+        } catch is Failed {}
+
+        // Another process holds it, stuck.
+        let holder = open(file.path, O_RDWR)
+        defer { close(holder) }
+        XCTAssertEqual(flock(holder, LOCK_EX | LOCK_NB), 0, "a load that failed let go of it")
+        let late = try await BarkLoadLock.hold(file, limit: .milliseconds(200)) { "loaded" }
+        XCTAssertEqual(late, "loaded", "waited for only so long")
+        let cancelled = Task { try await BarkLoadLock.hold(file) { "loaded" } }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            XCTFail("a cancelled job doesn't wait, or load")
+        } catch is CancellationError {}
+        let already = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await BarkLoadLock.hold(folder.appendingPathComponent("free.lock")) { "loaded" }
+        }
+        do {
+            _ = try await already.value
+            XCTFail("nor one cancelled before it asked, with the lock free")
+        } catch is CancellationError {}
+        let unmade = try await BarkLoadLock.hold(URL(fileURLWithPath: "/dev/null/load.lock")) { "loaded" }
+        XCTAssertEqual(unmade, "loaded", "no lock to be had")
+    }
+
     func testSubWordTokensBecomeWordsFromTheirFirstStartToTheirLastEnd() {
         // FluidAudio turns the SentencePiece marker into a leading space.
         let words = BarkTranscription.words(from: [

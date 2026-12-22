@@ -72,6 +72,7 @@ do {
         try encoder.encode(transcript).write(to: out.appendingPathComponent("\(name).json"))
         print(String(format: "%@: %d words, %.1f s of audio in %.2f s (%.0fx realtime)", name, transcript.words.count, audio, wall, audio / wall))
     }
+    print("encoder: \(await BarkRuntime.shared.encoderFallback() ?? "ran where asked")")
     print(String(format: "total: %.1f s of audio in %.2f s (%.0fx realtime), peak memory %.0f MB",
                  totalAudio, totalWall, totalAudio / max(totalWall, 0.001), peakMemory()))
 } catch {
