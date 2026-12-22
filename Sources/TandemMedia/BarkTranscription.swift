@@ -283,7 +283,7 @@ public actor BarkRuntime {
         if let loaded, loaded.folder == folder, loaded.stamp == stamp { return loaded.lease }
         loaded = nil
         do {
-            let lease = try Lease(folder: folder, vocabulary: vocabulary, units: Self.encoderUnits)
+            let lease = try await Lease(folder: folder, vocabulary: vocabulary, units: Self.encoderUnits)
             loaded = (folder, stamp, lease)
             return lease
         } catch {
@@ -330,14 +330,14 @@ public actor BarkRuntime {
         /// Why the encoder is on the CPU rather than `units`, when it is.
         private(set) var encoderFallback: String?
 
-        init(folder: URL, vocabulary url: URL, units: MLComputeUnits) throws {
+        init(folder: URL, vocabulary url: URL, units: MLComputeUnits) async throws {
             self.folder = folder
             self.units = units
             let raw = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
             vocabulary = Dictionary(uniqueKeysWithValues: raw.compactMap { key, value in Int(key).map { ($0, value) } })
-            preprocessor = try Self.load(folder, "Preprocessor", .cpuOnly)
-            decoder = try Self.load(folder, "Decoder", .cpuOnly)
-            joint = try Self.load(folder, "JointDecisionv3", .cpuOnly)
+            (preprocessor, decoder, joint) = try await BarkLoadLock.hold {
+                (try Self.load(folder, "Preprocessor", .cpuOnly), try Self.load(folder, "Decoder", .cpuOnly), try Self.load(folder, "JointDecisionv3", .cpuOnly))
+            }
         }
 
         static func load(_ folder: URL, _ name: String, _ units: MLComputeUnits, function: String? = nil) throws -> MLModel {
@@ -351,7 +351,9 @@ public actor BarkRuntime {
         /// Engine compiles it first, which needs about 2 GB of temp files:
         /// with the disk nearly full that fails, and CoreML reports it as
         /// "`.functionName` must be nil unless the model type is ML
-        /// Program". The CPU is slower but needs no compile.
+        /// Program". Two processes compiling it at once fail the same way,
+        /// which `BarkLoadLock` keeps from happening. The CPU is slower but
+        /// needs no compile.
         /// `fellBack` hears the first failure when the CPU took over.
         static func encoder<Model>(
             _ units: MLComputeUnits, fellBack: (Error) -> Void = { _ in }, _ load: (MLComputeUnits) throws -> Model
@@ -368,7 +370,7 @@ public actor BarkRuntime {
         /// One function loaded at a time: on the CPU each holds its own copy
         /// of the 1.2 GB of weights (2.6 GB at the peak with both, 1.4 with
         /// one), and only a short take switches.
-        func manager(for function: String) throws -> AsrManager {
+        func manager(for function: String) async throws -> AsrManager {
             if let manager = managers[function] { return manager }
             managers.removeAll()
             let configuration = MLModelConfiguration()
@@ -376,10 +378,12 @@ public actor BarkRuntime {
             // Once the Neural Engine couldn't compile the encoder, the other
             // function goes straight to the CPU: trying again would only
             // fill the disk with its temp files again.
-            let encoder = try Self.encoder(encoderFallback == nil ? units : .cpuOnly, fellBack: {
-                self.encoderFallback = ($0 as? LocalizedError)?.errorDescription ?? "\($0)"
-            }) {
-                try Self.load(folder, "Encoder", $0, function: function)
+            let encoder = try await BarkLoadLock.hold {
+                try Self.encoder(encoderFallback == nil ? units : .cpuOnly, fellBack: {
+                    self.encoderFallback = ($0 as? LocalizedError)?.errorDescription ?? "\($0)"
+                }) {
+                    try Self.load(folder, "Encoder", $0, function: function)
+                }
             }
             let models = AsrModels(encoder: encoder, preprocessor: preprocessor,
                                    decoder: decoder, joint: joint, configuration: configuration, vocabulary: vocabulary, version: .ultra)
@@ -396,13 +400,45 @@ public actor BarkRuntime {
             input += piece
             let minimum = ASRConstants.minimumRequiredSamples(forSampleRate: BarkTranscription.sampleRate)
             if input.count < minimum { input += [Float](repeating: 0, count: minimum - input.count) }
-            let manager = try manager(for: short && input.count <= BarkTranscription.shortLimit ? "short8" : "full15")
+            let manager = try await manager(for: short && input.count <= BarkTranscription.shortLimit ? "short8" : "full15")
             var state = try TdtDecoderState()
             let result = try await manager.transcribe(input, decoderState: &state)
             return (result.tokenTimings ?? []).map {
                 BarkTranscription.Token(text: $0.token, start: $0.startTime, end: $0.endTime, confidence: $0.confidence)
             }
         }
+    }
+}
+
+/// One process at a time loads Bark's models. The first load after an
+/// update to macOS or to Tandem compiles them into a cache every Tandem
+/// process shares, and CoreML doesn't guard it: processes compiling the same
+/// model at once delete each other's half-made files, and the encoder's load
+/// then fails. On 22 Dec 2026 nine `tandem` processes loaded it together
+/// and eight ended up on the CPU, at 28 to 52 s a join. With turns taken,
+/// the first compiles and the rest find it done.
+enum BarkLoadLock {
+    /// Beside the models rather than in the cache, which macOS may clear,
+    /// and one for every copy of them, as the cache is shared by all.
+    static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Tandem/bark-load.lock")
+
+    /// Runs `load` holding the lock, waiting for it at most `limit` (time
+    /// asleep doesn't count) and stopping if the task is cancelled. A process
+    /// that quits lets go of it. Past the limit (one that's stuck), or where
+    /// the lock can't be made, it loads anyway: at worst it's on the CPU.
+    static func hold<Result>(_ file: URL = file, limit: Duration = .seconds(300), _ load: () throws -> Result) async throws -> Result {
+        try Task.checkCancellation()
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let descriptor = open(file.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
+        guard descriptor >= 0 else { return try load() }
+        // Closing it lets go of the lock.
+        defer { close(descriptor) }
+        let deadline = SuspendingClock.now + limit
+        while flock(descriptor, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK || errno == EINTR, SuspendingClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return try load()
     }
 }
 
@@ -469,7 +505,7 @@ public struct BarkTranscriber: Sendable {
 extension BarkRuntime.Lease {
     /// Lead-in included, any length, through FluidAudio's own chunking.
     func tokens(forWhole input: [Float]) async throws -> [BarkTranscription.Token] {
-        let manager = try manager(for: input.count <= BarkTranscription.shortLimit ? "short8" : "full15")
+        let manager = try await manager(for: input.count <= BarkTranscription.shortLimit ? "short8" : "full15")
         var state = try TdtDecoderState()
         let result = try await manager.transcribe(input, decoderState: &state)
         return (result.tokenTimings ?? []).map {
