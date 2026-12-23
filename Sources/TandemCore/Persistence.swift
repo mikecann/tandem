@@ -201,6 +201,9 @@ public final class ProjectJournal: @unchecked Sendable {
         /// The project schema the batch was written for. Nil for entries
         /// from before schema 2, whose titles are read the old way.
         public var schemaVersion: Int?
+        /// Whether `redact` hid split frames too when this edit was made
+        /// (`EditContext.redactsWholeFrames`). Nil from before it did.
+        public var redactsWholeFrames: Bool?
     }
 
     /// Where the journal is now. It follows its folder if the video folder
@@ -222,7 +225,7 @@ public final class ProjectJournal: @unchecked Sendable {
     }
 
     public func append(batch: EditBatch, revision: Int, seed: UInt64) {
-        write(Entry(revision: revision, date: Date(), batch: batch, seed: seed, snapshot: nil, reason: nil, schemaVersion: Project.currentSchemaVersion))
+        write(Entry(revision: revision, date: Date(), batch: batch, seed: seed, snapshot: nil, reason: nil, schemaVersion: Project.currentSchemaVersion, redactsWholeFrames: true))
     }
 
     public func appendSnapshot(project: Project, revision: Int, reason: String) {
@@ -354,6 +357,7 @@ public final class ProjectJournal: @unchecked Sendable {
                 replayed?(entry, before, current)
             } else if let batch = entry.batch {
                 var context = EditContext(seed: entry.seed ?? 0, sourceFolder: sourceFolder)
+                context.redactsWholeFrames = entry.redactsWholeFrames ?? false
                 var working = current
                 do {
                     // An older Tandem read the times in this edit's merge

@@ -134,6 +134,8 @@ Fractional source cuts retain the whole decoded source frames they show.
 The renderer reads actual presentation timestamps, including isolated dropped
 frames in recordings still classified as constant-rate. If that table cannot
 be read, it conceals the region throughout the file instead of guessing.
+A camera's MP4 whose edit list starts right on its first frame is read, with
+a frame either side hidden too; one that trims frames off its head isn't.
 For variable-rate files, the nominal frame rate cannot identify every sample
 a freeze can repeat. The renderer therefore conceals each protected region
 throughout that source file. This can hide the region outside the selected
@@ -205,7 +207,15 @@ past them to a clip's edge (once it ran on by up to half a second, and
 blurred the next window as it opened). An edge less than a frame from a
 clip's edge goes to it, and a clip the range only grazes by less than a
 frame gets no copy (with a warning naming it), so no sliver is left on
-either track. Elsewhere the
+either track. When that edge is a cut partway through one of the file's
+frames (redacting one angle of a take cuts the others at its own frames),
+the piece beside it gets a short copy too (usually under a quarter of a
+second), so the whole frame is hidden and the angle can be shown there. So `redact` can make more than one copy for a clip. If
+`showAngle` still refuses an angle redacted by an older Tandem, remove that
+angle's copies and `redact` it again, in one batch. Where that short copy
+can't be made (a fade at the cut, a linked clip on a locked track, a sped up
+clip no cut suits), `redact` warns and hides what you asked, and the piece
+beside it can't be shown there. Elsewhere the
 take is cut where asked; that's a through-edit, which plays straight on,
 and `check` doesn't count a privacy copy's edges as cuts in the take.
 

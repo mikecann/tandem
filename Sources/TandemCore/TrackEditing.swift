@@ -25,6 +25,13 @@ public struct EditContext: Sendable {
     /// The coordinator validates its private working copy at batch end,
     /// allowing an insert and its redaction to commit as one safe edit.
     var defersPrivacyCoverage = false
+    /// Whether `redact` also hides the rest of a file frame its edge splits
+    /// (`Editing.splitFrames`), and the timing that goes with it. Off when
+    /// replaying an edit from before it did: that would cut clips the edits
+    /// after it name whole.
+    var redactsWholeFrames = true
+    /// Set to leave split frames alone, where hiding them got a batch refused.
+    var leavesSplitFrames = false
     /// Relative media paths resolve here when discovering privacy aliases.
     public var sourceFolder: URL?
     /// Media files' resolved paths and identities, shared by the commands

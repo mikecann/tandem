@@ -75,6 +75,10 @@ enum SyncedPlacement {
         let name = URL(fileURLWithPath: item.path).deletingPathExtension().lastPathComponent
         for span in spans {
             let piece = try isolate(&p, clipID: span.clipID, to: span.range, on: referenceLocation, &context)
+            // On the sample, as cuts leave a clip's source time. A 29.97 fps
+            // frame falls between samples, and from there no cut of the clip
+            // landed on a frame of its file, so `redact` refused it.
+            let sourceStart = context.redactsWholeFrames ? Time(seconds: (piece.start + span.delta).seconds) : piece.start + span.delta
             let group: String
             if let existing = piece.linkGroup {
                 group = existing
@@ -84,7 +88,7 @@ enum SyncedPlacement {
             }
             var clip = Clip(
                 id: context.makeID("clip"), name: name, content: .media(mediaID: item.id),
-                start: piece.start, duration: piece.duration, sourceStart: piece.start + span.delta, linkGroup: group
+                start: piece.start, duration: piece.duration, sourceStart: sourceStart, linkGroup: group
             )
             let location: TrackLocation
             if item.hasVideo {

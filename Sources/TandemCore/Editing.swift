@@ -27,7 +27,25 @@ public enum Editing {
         try apply(&batch, to: &project, context: &context, adjusting: keepingMarkerOnTheTimeline)
     }
 
+    /// `redact`'s copies over split frames are on top of what was asked. When
+    /// they alone get a batch refused (a linked copy on a locked track, or
+    /// another shot of a frame they widen to), it's done without them, and
+    /// the coverage check goes on refusing to show those frames bare.
     private static func apply(_ batch: inout EditBatch, to project: inout Project, context: inout EditContext, adjusting: ((EditCommand, Project) -> EditCommand)?) throws -> [ValidationIssue] {
+        let redacts = batch.commands.contains { if case .redact = $0 { true } else { false } }
+        do { return try applyOnce(&batch, to: &project, context: &context, adjusting: adjusting) }
+        catch let error where redacts && context.redactsWholeFrames && !context.leavesSplitFrames {
+            var plain = context
+            plain.leavesSplitFrames = true
+            guard let issues = try? applyOnce(&batch, to: &project, context: &plain, adjusting: adjusting) else { throw error }
+            plain.leavesSplitFrames = false
+            plain.warn("Couldn't hide the rest of a file frame the redaction's edge splits, because of another redaction or shot of that file, so the clip beside it can't be shown there. Unlock its privacy tracks, or move the cut onto a frame of the file, to show it.")
+            context = plain
+            return issues
+        }
+    }
+
+    private static func applyOnce(_ batch: inout EditBatch, to project: inout Project, context: inout EditContext, adjusting: ((EditCommand, Project) -> EditCommand)?) throws -> [ValidationIssue] {
         var working = project
         var pending = context
         pending.defersPrivacyCoverage = true

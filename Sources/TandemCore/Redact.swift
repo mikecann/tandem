@@ -110,10 +110,28 @@ extension Editing {
         }
 
         // What to hide, by ID, since the tracks move as privacy tracks are added.
-        struct Target { var trackID: String; var clipID: String; var clip: TimeRange; var span: TimeRange }
+        // `asked` is the time each has to hide, which its cuts go out from,
+        // and `beside` the edge of the range it's at, for a clip next to it
+        // that shares a split frame.
+        struct Target { var trackID: String; var clipID: String; var clip: TimeRange; var span: TimeRange; var asked: TimeRange; var beside: ClipEdge? }
         var targets: [Target] = []
+        // A format's own crop replaces the main one there, so the region's
+        // only already hidden when every layout crops it out.
+        func showsRegion(_ clip: Clip) -> Bool {
+            let mainCrop = widestCrop(of: clip, override: nil)
+            let formatCrops = (clip.video?.formatOverrides.values).map { $0.filter { !$0.hidden }.map { $0.crop ?? mainCrop } } ?? []
+            return ([mainCrop] + formatCrops).contains { redactedCrop($0, rect) != nil }
+        }
+        // Hiding a split frame is on top of what was asked, so where it
+        // can't be cut the redaction goes ahead without it, and the coverage
+        // check refuses to show that frame, as ever.
+        func warnUnshowable(_ clip: Clip, at time: Time) {
+            context.warn("Couldn't hide the rest of the file frame that \(clip.name ?? clip.id) shares with the redaction near \(time), so that clip can't be shown there. Move the cut there onto a frame of its file to show it.")
+        }
         for location in sources {
             let track = p[location]
+            var found: [(clip: Clip, span: TimeRange)] = []
+            var grazed: [(id: String, warning: String)] = []
             for clip in track.clips where clip.range.overlaps(range) {
                 guard let id = clip.mediaID, mediaID == nil || id == mediaID,
                       let item = p.media(id), item.hasVideo || item.kind == .image, var span = clip.range.intersection(range) else { continue }
@@ -127,9 +145,10 @@ extension Editing {
                 if clip.end - span.end < frame { span = TimeRange(start: span.start, end: clip.end) }
                 // A copy under a frame long is a clip the range only grazes
                 // through rounding: it would show, at most, one blurred
-                // frame over the wrong picture.
-                guard span.duration >= frame else {
-                    context.warn("Left \(clip.name ?? clip.id) on \"\(track.name)\" alone: the range only takes \(String(format: "%.3f", span.duration.seconds)) s of it, under a frame. Widen the range if that clip shows what needs hiding.")
+                // frame over the wrong picture. A piece that short all inside
+                // the range is one to hide: hiding a split frame cuts them.
+                guard span.duration >= frame || (requested.start <= clip.start && clip.end <= requested.end && context.redactsWholeFrames) else {
+                    grazed.append((clip.id, "Left \(clip.name ?? clip.id) on \"\(track.name)\" alone: the range only takes \(String(format: "%.3f", span.duration.seconds)) s of it, under a frame. Widen the range if that clip shows what needs hiding."))
                     continue
                 }
                 // An edge inside the clip goes out to where one of the
@@ -138,17 +157,31 @@ extension Editing {
                 // off the frame grid, or a file at another rate) left that
                 // frame protected but sharp on the piece beside it, and the
                 // edit was refused. Sammy Cam's B-roll was cut 9 ms into one.
-                span = try fileFrameSpan(span, asked: requested, of: clip, media: item, rate: rate)
-                // A format's own crop replaces the main one there, so the
-                // region's only already hidden when every layout crops it out.
-                let mainCrop = widestCrop(of: clip, override: nil)
-                let formatCrops = (clip.video?.formatOverrides.values).map { $0.filter { !$0.hidden }.map { $0.crop ?? mainCrop } } ?? []
-                guard ([mainCrop] + formatCrops).contains(where: { redactedCrop($0, rect) != nil }) else {
+                span = try fileFrameSpan(span, asked: requested, of: clip, media: item, rate: rate, onFrames: context.redactsWholeFrames)
+                guard showsRegion(clip) else {
                     context.warn("Left \(clip.name ?? clip.id) on \"\(track.name)\" alone: its crop already hides that region.")
                     continue
                 }
-                targets.append(Target(trackID: track.id, clipID: clip.id, clip: clip.range, span: span))
+                found.append((clip, span))
+                targets.append(Target(trackID: track.id, clipID: clip.id, clip: clip.range, span: span, asked: requested))
             }
+            // An edge that's already a cut can split one of the file's
+            // frames: redacting one angle of a take cuts the others at its
+            // own frames, not theirs. The copy owns that whole frame, so the
+            // piece the other side of the cut needs one over its share, or
+            // it could never be shown.
+            for (clip, span) in found where context.redactsWholeFrames && !context.leavesSplitFrames {
+                for edge in [ClipEdge.start, .end] {
+                    for share in splitFrames(at: edge, of: clip, span: span, on: location, rect: rect, in: p) {
+                        guard !targets.contains(where: { $0.trackID == track.id && $0.clipID == share.clip.id }) else { break }
+                        // Cropped out of this one, it can still show in the next.
+                        guard showsRegion(share.clip) else { continue }
+                        guard let span = share.span else { warnUnshowable(share.clip, at: share.asked.start); break }
+                        targets.append(Target(trackID: track.id, clipID: share.clip.id, clip: share.clip.range, span: span, asked: share.asked, beside: edge))
+                    }
+                }
+            }
+            for (id, warning) in grazed where !targets.contains(where: { $0.trackID == track.id && $0.clipID == id }) { context.warn(warning) }
         }
         guard !targets.isEmpty else {
             let what = mediaID.flatMap { p.media($0) }.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? "a picture"
@@ -159,11 +192,13 @@ extension Editing {
         let amount = size ?? style.defaultSize
         var trackOrder: [String] = []
         for target in targets where !trackOrder.contains(target.trackID) { trackOrder.append(target.trackID) }
-        for sourceID in trackOrder {
+        // Everything asked for is cut first, so the cuts for split frames
+        // can't get in the way of one on a linked track.
+        for (beside, sourceID) in [false, true].flatMap({ pass in trackOrder.map { (pass, $0) } }) {
             guard let location = p.location(ofTrack: sourceID) else { throw EditError.notFound("track \(sourceID)") }
             try requireUnlocked(p[location])
             var copies: [Clip] = []
-            for target in targets where target.trackID == sourceID {
+            for target in targets where target.trackID == sourceID && (target.beside != nil) == beside {
                 guard let at = p.location(ofTrack: sourceID) else { throw EditError.notFound("track \(sourceID)") }
                 // A clip linked to one cut earlier in this loop has been cut
                 // at that one's edges, so it's the piece there that's cut
@@ -176,11 +211,16 @@ extension Editing {
                 // sample differently on a slowed or sped up clip, so its end
                 // is worked out again from the piece.
                 var span = target.span
-                if here.id != target.clipID, let item = here.mediaID.flatMap(p.media) {
-                    span = try fileFrameSpan(span, asked: requested, of: here, media: item, rate: rate, snapToEdges: false)
+                if !beside, here.id != target.clipID, let item = here.mediaID.flatMap(p.media) {
+                    span = try fileFrameSpan(span, asked: target.asked, of: here, media: item, rate: rate, snapToEdges: false, onFrames: context.redactsWholeFrames)
                 }
                 if here.end < span.end || ![span.start, target.clip.start].contains(here.start) || ![span.end, target.clip.end].contains(here.end) {
+                    if beside { warnUnshowable(here, at: target.asked.start); continue }
                     throw EditError.invalid("\(here.name ?? here.id) on \"\(p[at].name)\" is linked to another clip being hidden whose frames fall at different times, so no cut splits both on a frame. Unlink them first.")
+                }
+                if let edge = target.beside, cutSpoils(here, to: span, at: edge, in: p) {
+                    warnUnshowable(here, at: target.asked.start)
+                    continue
                 }
                 var piece = try SyncedPlacement.isolate(&p, clipID: here.id, to: span, on: at, &context)
                 if piece.linkGroup == nil, let index = p[at].index(ofClip: piece.id) {
@@ -189,6 +229,7 @@ extension Editing {
                 }
                 copies.append(redactedCopy(of: piece, rect: rect, style: style, size: amount, name: name, &context))
             }
+            guard !copies.isEmpty else { continue }
             let destination = try privacyTrack(&p, above: sourceID, fitting: copies.map(\.range), &context)
             for copy in copies {
                 try checkSource(copy, in: p)
@@ -214,7 +255,7 @@ extension Editing {
     /// frame. Times are kept to the 48 kHz sample, where a 29.97 fps frame
     /// starts only every fifth frame, so an edge goes on out to the first
     /// frame start a sample lands on.
-    static func fileFrameSpan(_ span: TimeRange, asked: TimeRange, of clip: Clip, media: MediaItem, rate: FrameRate, snapToEdges: Bool = true) throws -> TimeRange {
+    static func fileFrameSpan(_ span: TimeRange, asked: TimeRange, of clip: Clip, media: MediaItem, rate: FrameRate, snapToEdges: Bool = true, onFrames: Bool = true) throws -> TimeRange {
         guard !clip.freezeFrame, media.kind != .image, media.variableFrameRate != true else { return span }
         let fileRate = media.frameRate ?? rate
         let delay = media.pictureDelay ?? .zero
@@ -223,6 +264,15 @@ extension Editing {
         let near = snapToEdges ? rate.frameDuration : sample
         func timeline(_ source: Time) -> Time { clip.start + (source - clip.sourceStart).scaled(by: 1 / speed) }
         func frameStart(_ index: Int64) -> Time { Time.frames(index, at: fileRate) - delay }
+        // The project frame first when it's within a sample of the guess: a
+        // clip that starts between samples (a 29.97 fps frame can) has its
+        // cuts there too, and one a few microseconds after a frame would
+        // leave that frame on the wrong side.
+        func around(_ guess: Time) -> [Time] {
+            let onFrame = guess.roundedToFrame(rate)
+            let off = onFrame - guess
+            return (onFrames && off < sample && -off < sample ? [onFrame] : []) + [guess - sample, guess, guess + sample]
+        }
         // At some speeds of a 29.97 fps file no sample lands on a frame
         // start for a while. A cut anywhere else would be refused as
         // exposing the frame it splits, so say why here.
@@ -238,7 +288,7 @@ extension Editing {
                 let boundary = frameStart(index)
                 let guess = timeline(boundary)
                 if guess - clip.start < near { found = clip.start; break }
-                for time in [guess - sample, guess, guess + sample] where time > clip.start && time < span.end && time <= asked.start
+                for time in around(guess) where time > clip.start && time < span.end && time <= asked.start
                     && clip.sourceTime(atTimelineTime: time) == boundary {
                     found = time
                     break search
@@ -260,7 +310,7 @@ extension Editing {
                 let boundary = frameStart(index)
                 let guess = timeline(boundary)
                 if clip.end - guess < near { found = clip.end; break }
-                for time in [guess - sample, guess, guess + sample] where time > start && time >= asked.end
+                for time in around(guess) where time > start && time >= asked.end
                     && sourceEnd(time) <= boundary && clip.sourceTime(atTimelineTime: time) >= boundary {
                     found = time
                     break search
@@ -270,6 +320,108 @@ extension Editing {
             end = found
         }
         return end > start ? TimeRange(start: start, end: end) : span
+    }
+
+    /// What to hide of the clips beside `clip` when `span` runs to its
+    /// `edge` and that cut splits a frame of the file: the split frame's
+    /// share of the clip next to it, out to a frame start as in
+    /// `fileFrameSpan` and a project frame or more long where there's room.
+    /// A clip too short to reach a frame start is hidden whole, and the clip
+    /// after it looked at too. One clip with a nil `span` says it can't be done.
+    ///
+    /// It asks what `RedactionSafety.requireCoverage` will, so it finds what
+    /// that would refuse. A freeze frame, or the same footage used again,
+    /// isn't a split frame: those stay for that check to judge.
+    static func splitFrames(at edge: ClipEdge, of clip: Clip, span: TimeRange, on location: TrackLocation, rect: Rect, in p: Project) -> [(clip: Clip, span: TimeRange?, asked: TimeRange)] {
+        guard let mediaID = clip.mediaID, let item = p.media(mediaID), item.kind != .image, item.variableFrameRate != true else { return [] }
+        let rate = p.settings.frameRate
+        let frame = rate.frameDuration
+        let fileFrame = (item.frameRate ?? rate).frameDuration
+        let close = Time.overlapTolerance
+        let edgeTime = edge == .start ? span.start : span.end
+        let furthest = Time(seconds: 0.5)
+        let track = p[location]
+        var result: [(clip: Clip, span: TimeRange?, asked: TimeRange)] = []
+        var clip = clip
+        var span = span
+        while !clip.freezeFrame, edge == .start ? span.start == clip.start : span.end == clip.end {
+            let cut = edge == .start ? clip.start : clip.end
+            // The nearest, so a sliver under a millisecond isn't stepped over.
+            func gap(_ other: Clip) -> Time {
+                let gap = edge == .start ? other.end - cut : other.start - cut
+                return max(gap, -gap)
+            }
+            guard let beside = track.clips.filter({ other in
+                gap(other) < close && (edge == .start ? other.start < clip.start : other.end > clip.end)
+            }).min(by: { gap($0) < gap($1) }), beside.mediaID == mediaID, !beside.freezeFrame else { break }
+            var piece = clip
+            piece.sourceStart = clip.sourceTime(atTimelineTime: span.start)
+            piece.start = span.start
+            piece.duration = span.duration
+            let owned = RedactionSafety.sources(of: piece, frame: fileFrame, media: item, rate: rate)
+            let needed = RedactionSafety.intervals(beside, sources: owned, media: item, frame: frame)
+            let reach = fileFrame.scaled(by: 1 / max(beside.speed, 0.0001)) + frame
+            // The share itself, and it made a frame long.
+            let share: TimeRange
+            let asked: TimeRange
+            if edge == .start {
+                guard let shown = needed.first(where: { $0.end > beside.end - close }), beside.end - shown.start > .zero, beside.end - shown.start <= reach else { break }
+                share = TimeRange(start: max(beside.start, shown.start), end: beside.end)
+                asked = TimeRange(start: max(beside.start, min(shown.start, beside.end - frame)), end: beside.end)
+            } else {
+                guard let shown = needed.first(where: { $0.start < beside.start + close }), shown.end - beside.start > .zero, shown.end - beside.start <= reach else { break }
+                share = TimeRange(start: beside.start, end: min(beside.end, shown.end))
+                asked = TimeRange(start: beside.start, end: min(beside.end, max(shown.end, beside.start + frame)))
+            }
+            // Already hidden there, by an earlier redaction beside this one.
+            let hidden = p.videoTracks.dropFirst(location.index + 1).contains { other in !other.hidden && other.clips.contains { copy in
+                guard copy.linkGroup != nil, copy.linkGroup == beside.linkGroup, copy.mediaID == mediaID, let region = copy.video?.redaction,
+                      copy.video?.redactionVisibility != .disabled, RedactionSafety.effect(on: copy) != nil else { return false }
+                return region.x <= rect.x && region.y <= rect.y && region.x + region.width >= rect.x + rect.width && region.y + region.height >= rect.y + rect.height
+                    && copy.start <= share.start && copy.end >= share.end
+                    && copy.enabled == beside.enabled && aligned(copy, over: beside, region: region, format: nil) == copy
+            } }
+            if hidden {
+                span = share
+                clip = beside
+                continue
+            }
+            // A frame long can take the whole of a short clip, whose far
+            // edge splits a frame too, and so on down a run of them. There
+            // the copy covers the share alone, however short.
+            var found = try? fileFrameSpan(asked, asked: asked, of: beside, media: item, rate: rate)
+            if found == nil || found == beside.range,
+               let tight = try? fileFrameSpan(share, asked: share, of: beside, media: item, rate: rate, snapToEdges: false) { found = tight }
+            // No cut fits, or a run of clips each splits a frame with the
+            // next, and hiding them all would go far past what was asked.
+            guard let found, edge == .start ? edgeTime - found.start <= furthest || found.start > beside.start
+                    : found.end - edgeTime <= furthest || found.end < beside.end else {
+                return [(result.first?.clip ?? beside, nil, result.first?.asked ?? asked)]
+            }
+            result.append((beside, found, asked))
+            span = found
+            clip = beside
+        }
+        return result
+    }
+
+    /// Whether cutting `clip` and its linked clips at `span`, by the
+    /// redaction's `edge`, would do more than cut: leave one on a locked
+    /// track behind whole, or squeeze a fade or a transition into less
+    /// than its own length.
+    private static func cutSpoils(_ clip: Clip, to span: TimeRange, at edge: ClipEdge, in p: Project) -> Bool {
+        let ids = Set(p.linkedClipIDs(of: clip.id) + [clip.id])
+        let cut = edge == .start ? span.start : span.end
+        return p.allTracks.contains { track in
+            track.clips.contains { linked in
+                guard ids.contains(linked.id), linked.start < cut, cut < linked.end else { return false }
+                func squeezed(_ fade: Time?, _ start: Bool) -> Bool {
+                    (fade ?? .zero) > (start ? cut - linked.start : linked.end - cut)
+                }
+                return track.locked || squeezed(linked.audio?.fadeIn, true) || squeezed(linked.audio?.fadeOut, false)
+                    || track.transitions.contains { $0.toClipID == linked.id && squeezed($0.duration, true) || $0.fromClipID == linked.id && squeezed($0.duration, false) }
+            }
+        }
     }
 
     /// The piece, cropped down to `rect` and hidden: it keeps its file,
