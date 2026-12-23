@@ -1,0 +1,20 @@
+{
+  "icon": "film",
+  "color": "purple",
+  "about": "For a thread working on a video. It shows the comments you've left on the timeline, the places handed back for you to look at, and the edits you haven't reviewed, for every project in the folder.",
+  "use": [
+    { "icon": "sidebar.right", "text": "Open Tandem on the right of a thread to see what's waiting" },
+    { "icon": "text.bubble", "text": "Press Your turn, which shows once you've left comments, to send the agent off to do them" },
+    { "icon": "film", "text": "Press Open in Tandem to open the video" }
+  ],
+  "sample": {
+    "tandem": {
+      "badge": 1,
+      "items": [
+        { "title": "Swap this for the wide shot", "detail": "Comment at 1:42, for the agent", "icon": "text.bubble", "tone": "attention" },
+        { "title": "New opening", "detail": "Look here at 0:00: cut to eight seconds", "icon": "eye" },
+        { "title": "Tighten the pauses", "detail": "Waiting for your review", "icon": "checkmark.circle" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "reach": { "run": { "waiting": ["tandem", "waiting", "--json"] } },
+  "contributions": [
+    {
+      "id": "your-turn",
+      "kind": "button",
+      "title": "Your turn",
+      "icon": "text.bubble",
+      "picture": "app.mikecann.threadbear/tandem.png",
+      "note": "Shows when there are comments on the timeline for the agent",
+      "prompt": "I've left comments on the timeline in Tandem. Read them with `tandem comments`, do what each one asks and resolve it, then `tandem check` and hand back with `tandem handback`.",
+      "read": { "script": "app.mikecann.threadbear/tandem.js", "cacheMs": 60000 },
+      "where": { "files": ["*.tandem"] },
+      "needs": ["button.read"],
+      "uses": ["picture"],
+      "replaces": ["tandem.your-turn"]
+    },
+    {
+      "id": "open",
+      "kind": "button",
+      "title": "Open in Tandem",
+      "icon": "film",
+      "picture": "app.mikecann.threadbear/tandem.png",
+      "note": "Opens the video in Tandem",
+      "run": ["tandem", "app", "."],
+      "where": { "files": ["*.tandem"] },
+      "uses": ["picture"],
+      "replaces": ["tandem.open-in-tandem"]
+    },
+    {
+      "id": "tandem",
+      "kind": "panel",
+      "title": "Tandem",
+      "icon": "film",
+      "picture": "app.mikecann.threadbear/tandem.png",
+      "note": "Comments, handback and edits waiting for review",
+      "read": { "script": "app.mikecann.threadbear/tandem.js", "cacheMs": 60000, "live": true },
+      "where": { "files": ["*.tandem"] },
+      "uses": ["picture"],
+      "replaces": ["tandem.tandem"]
+    }
+  ]
+}

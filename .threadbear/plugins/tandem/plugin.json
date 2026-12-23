@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "tandem",
+  "version": "1.0.0",
+  "description": "What's waiting on your video in Tandem, beside the thread working on it",
+  "extensions": {
+    "app.mikecann.threadbear": {
+      "api": 1,
+      "title": "Tandem",
+      "ui": "app.mikecann.threadbear/ui.json",
+      "page": "app.mikecann.threadbear/page.json"
+    }
+  }
+}

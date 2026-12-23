@@ -72,7 +72,8 @@ Debug builds, tests, CI and copies anywhere else send nothing.
 
 ## Using it
 
-`tandem app [project.tandem]` opens the editor, and `tandem quit-app`,
+`tandem app [project.tandem]` opens the editor (or `tandem app .` for every project
+in a folder), and `tandem quit-app`,
 `tandem restart-app` and `tandem url` drive the app. Every other command goes
 to the agent CLI (`tandem help`). For a new video folder:
 

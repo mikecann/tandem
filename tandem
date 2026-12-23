@@ -2,7 +2,8 @@
 
 set -euo pipefail
 
-# `tandem app [project.tandem]` opens the editor, `tandem url "..."` sends
+# `tandem app [project.tandem | folder]` opens the editor, with every project
+# in the folder if it's given one, `tandem url "..."` sends
 # it a tandem:// link and `tandem quit-app` quits it (its projects save).
 # `tandem restart-app` builds a debug Tandem from this checkout, installs it
 # over the app and reopens it (it refuses, exit 3, while an export or review
@@ -17,7 +18,15 @@ case "${1:-}" in
   app)
     shift
     [[ -d "$APP_DIR" ]] || bash "$SCRIPT_DIR/setup_mac.sh" >&2
-    if [[ $# -gt 0 ]]; then
+    if [[ $# -eq 1 && -d "$1" && "$1" != *.tandem ]]; then
+      shopt -s nullglob
+      PROJECTS=("${1%/}"/*.tandem)
+      if [[ ${#PROJECTS[@]} -eq 0 ]]; then
+        echo "There's no .tandem project in $1" >&2
+        exit 1
+      fi
+      open -a "$APP_DIR" "${PROJECTS[@]}"
+    elif [[ $# -gt 0 ]]; then
       open -a "$APP_DIR" "$@"
     else
       open "$APP_DIR"

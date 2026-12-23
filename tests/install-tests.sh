@@ -86,6 +86,21 @@ for link in 'https://example.com/?' 'file:///tmp/a' 'tandemx://seek?t=3'; do
   fi
 done
 
+# `tandem app` with a folder opens every project in it, and says so when
+# there's none.
+VIDEO="$SCRATCH/a video"
+mkdir -p "$VIDEO"
+if PATH="$FAKE_BIN:$PATH" TANDEM_APP_DIR="$APP" "$BIN/tandem" app "$VIDEO" 2>/dev/null; then
+  echo "FAIL: tandem app opened a folder with no project in it" >&2
+  exit 1
+fi
+touch "$VIDEO/Long cut.tandem" "$VIDEO/Short.tandem"
+GOT="$(cd "$VIDEO" && PATH="$FAKE_BIN:$PATH" TANDEM_APP_DIR="$APP" "$BIN/tandem" app .)"
+if [[ "$GOT" != "$(printf '%s\n' -a "$APP" './Long cut.tandem' ./Short.tandem)" ]]; then
+  echo "FAIL: tandem app . opened '$GOT'" >&2
+  exit 1
+fi
+
 # `tandem quit-app` runs kill.sh for the selected app. The fake app above
 # isn't running, so there's nothing to stop (and Mike's real app is never
 # matched: kill.sh only looks under TANDEM_APP_DIR).
