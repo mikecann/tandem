@@ -114,7 +114,7 @@ enum ZoomUpscaling {
                   wants(clip, item: item, canvas: context.renderSize, format: context.format),
                   let loaded = try? await SourceCache.shared.source(for: context.folder.url(for: item)) else { continue }
             var start = Time(cmTime: loaded.videoRange.start)
-            if case .samples(let times) = loaded.timing, let first = times.first { start = max(start, first) }
+            if case .samples(let times, _) = loaded.timing, let first = times.first { start = max(start, first) }
             starts[item.id] = start
         }
         return starts

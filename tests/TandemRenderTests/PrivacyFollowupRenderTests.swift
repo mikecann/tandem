@@ -541,4 +541,32 @@ extension PrivacyAuditRenderTests {
             XCTAssertTrue(recognise(frame).contains { $0.contains(email) }, "an empty source selection must not produce a file-wide blur")
         }
     }
+
+    /// A camera's B-frame MP4, whose edit starts on its first frame: only
+    /// what was asked is hidden, with a frame to spare, not the whole angle.
+    func testAPlainEditOffsetHidesOnlyTheRange() async throws {
+        guard let ffmpeg = FFmpeg.locate() else { throw XCTSkip("ffmpeg isn't installed") }
+        let media = try TestMedia()
+        let source = try await media.movie("camera-source.mov", seconds: 4, size: canvas, draw: { _, context in self.draw(context, privateText: true) })
+        let url = media.folder.appendingPathComponent("camera.mp4")
+        try ffmpeg.run(["-v", "error", "-i", source.path, "-an", "-c:v", "libx264", "-crf", "12", "-bf", "2", "-pix_fmt", "yuv420p", url.path])
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+        let table = await FrameTimes.table(try XCTUnwrap(tracks.first))
+        XCTAssertEqual(table?.startsInside, true)
+        var item = try await MediaScanner.probe(url, folder: media.projectFolder, id: "med_camera")
+        item.role = .camera
+        XCTAssertNotEqual(item.variableFrameRate, true)
+        let c = ProjectCoordinator(project: Project(name: "Offset", settings: ProjectSettings(width: 1280, height: 720), media: [item], videoTracks: [
+            Track(id: "trk_camera", kind: .video, name: "Camera", clips: [Clip(id: "clip_camera", content: .media(mediaID: item.id), start: .zero, duration: t(3.9), video: VideoProperties())])]))
+        XCTAssertTrue(try apply(c, .redact(range: TimeRange(start: t(1), end: t(2)), rect: region, mediaID: item.id, style: .blur, size: 90)))
+        let frame = 1.0 / 30
+        for time in [1, 1 + frame, 1.5, 2 - frame] {
+            let shown = try await image(c, media, at: time)
+            XCTAssertFalse(recognise(shown).contains { $0.contains(email) }, "hidden at \(time)")
+        }
+        for time in [0.5, 1 - 3 * frame, 2 + 3 * frame, 3.5] {
+            let shown = try await image(c, media, at: time)
+            XCTAssertTrue(recognise(shown).contains { $0.contains(email) }, "shown at \(time)")
+        }
+    }
 }

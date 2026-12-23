@@ -49,7 +49,11 @@ final class SourceCache: @unchecked Sendable {
             if decodable {
                 source.video = video
                 source.opaque = FramePrivacyEvidence.provesOpaque(formats)
-                source.timing = SourcePrivacyTiming(await FrameTimes.read(video))
+                // A file whose edit starts inside its media is timed by a
+                // shift worked out from it, so a frame either side is
+                // hidden too in case a decoder rounds it differently.
+                let table = await FrameTimes.table(video)
+                source.timing = SourcePrivacyTiming(table?.times, margin: table?.startsInside == true ? 1 : 0)
             } else {
                 source.undecodableCodec = formats.first.map { MediaItem.fourCharacterCode(CMFormatDescriptionGetMediaSubType($0)) } ?? "????"
             }

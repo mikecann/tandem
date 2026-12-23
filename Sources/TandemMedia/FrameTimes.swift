@@ -34,6 +34,13 @@ public enum FrameTimes {
     }
 
     public static func read(_ track: AVAssetTrack) async -> [Time]? {
+        await table(track)?.times
+    }
+
+    /// The frame times, and whether the track's edit starts partway into
+    /// its media, as a camera's or x264's MP4 does: with B-frames the first
+    /// picture's time is a frame or so in, and the edit starts there.
+    public static func table(_ track: AVAssetTrack) async -> (times: [Time], startsInside: Bool)? {
         guard (try? await track.load(.canProvideSampleCursors)) == true,
               let ticks = MediaProbe.presentationTimes(of: track, timescale: CMTimeScale(Time.flicksPerSecond)),
               let segments = try? await track.load(.segments) else { return nil }
@@ -43,14 +50,19 @@ public enum FrameTimes {
         // Sample cursors use the unedited media clock. A leading empty
         // edit shifts decoded timestamps, even for a constant-rate movie.
         // Only a simple translation is certain enough for privacy timing.
-        guard mapping.source.start == .zero, mapping.source.duration.isNumeric,
+        guard mapping.source.start.isNumeric, mapping.source.start >= .zero, mapping.source.duration.isNumeric,
               mapping.source.duration > .zero, mapping.target.start.isNumeric,
               mapping.source.duration == mapping.target.duration else { return nil }
         let scale = CMTimeScale(Time.flicksPerSecond)
         let duration = CMTimeConvertScale(mapping.source.duration, timescale: scale, method: .roundHalfAwayFromZero).value
-        guard ticks.allSatisfy({ $0 >= 0 && $0 < duration }) else { return nil }
-        let shift = CMTimeConvertScale(mapping.target.start, timescale: scale, method: .roundHalfAwayFromZero).value
-        return ticks.map { Time(flicks: $0 + shift) }
+        let start = CMTimeConvertScale(mapping.source.start, timescale: scale, method: .roundHalfAwayFromZero).value
+        guard let first = ticks.first, ticks.allSatisfy({ $0 >= start && $0 < start + duration }) else { return nil }
+        // An edit that starts between frames, or after some of them, trims
+        // pictures a decoder may still show: only one that starts right on
+        // the first frame is a plain shift.
+        guard start == 0 || first == start else { return nil }
+        let shift = CMTimeConvertScale(mapping.target.start, timescale: scale, method: .roundHalfAwayFromZero).value - start
+        return (ticks.map { Time(flicks: $0 + shift) }, start > 0)
     }
 
     static func cacheKey(_ item: MediaItem, url: URL) -> String? {
