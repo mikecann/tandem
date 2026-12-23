@@ -80,20 +80,59 @@ enum RVMMatte {
         settings.matteCleanPlate && !store.hasCustomModel
     }
 
+    /// Validates that `model` matches the RVM Core ML contract Tandem expects:
+    /// an image `src` input and an 8-bit greyscale `pha` image output of the
+    /// exact same dimensions. Custom models that violate this are rejected
+    /// before matting starts rather than writing zeros or reading past buffers.
+    static func validateModel(_ model: MLModel) throws {
+        try validateModelDescription(model.modelDescription)
+    }
+
+    static func validateModelDescription(_ description: MLModelDescription) throws {
+        let src = description.inputDescriptionsByName["src"]?.imageConstraint
+        let pha = description.outputDescriptionsByName["pha"]?.imageConstraint
+        try validateModelContract(
+            srcFormat: src?.pixelFormatType,
+            srcSize: src.map { CGSize(width: $0.pixelsWide, height: $0.pixelsHigh) },
+            phaFormat: pha?.pixelFormatType,
+            phaSize: pha.map { CGSize(width: $0.pixelsWide, height: $0.pixelsHigh) }
+        )
+    }
+
+    static func validateModelContract(srcFormat: OSType?, srcSize: CGSize?, phaFormat: OSType?, phaSize: CGSize?) throws {
+        guard let srcFormat, let srcSize, srcSize.width > 0, srcSize.height > 0,
+              srcFormat == kCVPixelFormatType_32BGRA || srcFormat == kCVPixelFormatType_32ARGB else {
+            throw Unavailable(reason: "the RVM model is missing a valid 32-bit colour src image input")
+        }
+        guard let phaFormat, let phaSize,
+              phaFormat == kCVPixelFormatType_OneComponent8,
+              Int(phaSize.width) == Int(srcSize.width),
+              Int(phaSize.height) == Int(srcSize.height) else {
+            throw Unavailable(reason: "the RVM model's pha output must be an 8-bit greyscale image matching src (\(Int(srcSize.width))x\(Int(srcSize.height)))")
+        }
+    }
+
     /// Makes `matte.mov` like `MatteJob`, frame by frame in order (the
     /// recurrent state needs them in order, so there is one worker).
     static func run(source: URL, settings: AnalysisSettings, into folder: URL, context: JobContext, timeRange: CMTimeRange?, store: RVMModelStore) async throws {
-        let usingCustom = store.hasCustomModel
-        context.progress(0, message: usingCustom ? "Loading custom RVM" : "Loading RVM")
-        let loaded: (model: MLModel, compiled: URL)
+        let expectsCustom = settings.rvmCustomModel != nil
+        context.progress(0, message: (expectsCustom || store.hasCustomModel) ? "Loading custom RVM" : "Loading RVM")
+        let loaded: (model: MLModel, compiled: URL, usedCustom: Bool)
         do {
-            loaded = try await store.loadModel()
+            loaded = try await store.loadModel(expectedCustomModelID: settings.rvmCustomModel)
+            try validateModel(loaded.model)
         } catch let error as CancellationError {
             throw error
+        } catch let error as Unavailable {
+            throw error
+        } catch let error as MediaError {
+            if case .fileChanged = error { throw error }
+            throw Unavailable(reason: error.localizedDescription)
         } catch {
             throw Unavailable(reason: error.localizedDescription)
         }
         defer { try? FileManager.default.removeItem(at: loaded.compiled) }
+        let usingCustom = loaded.usedCustom
         let reader = try await VideoFrameReader(url: source, timeRange: timeRange)
         let width = Int(reader.size.width), height = Int(reader.size.height)
         let size = fittedSize(width: width, height: height, maxWidth: settings.matteMaxWidth, maxHeight: settings.matteMaxHeight)
@@ -104,7 +143,7 @@ enum RVMMatte {
         // for a matte of one stretch (`MatteSpans`): ten seconds of someone
         // sitting still never show the wall behind them, and the stretch
         // then cuts out the same as the whole file's matte will.
-        if usesCleanPlate(settings: settings, store: store) {
+        if settings.matteCleanPlate && !usingCustom {
             switch try await runner.makePlate(source: source, timeRange: reader.trackRange, context: context) {
             case .success(let plate): runner.plate = plate
             case .failure(let refusal): context.note("No clean plate: \(refusal)")
@@ -123,6 +162,9 @@ enum RVMMatte {
                 context.progress(Double(runner.done) / Double(max(1, reader.frameCount)), message: message)
                 if !more { break }
                 try await context.checkpoint()
+            }
+            if runner.done > 0 && runner.failures == runner.done {
+                throw Unavailable(reason: "RVM failed to matte every frame")
             }
             try await writer.finish(endTime: reader.endTime)
         } catch {
@@ -180,6 +222,9 @@ struct RVMModelStore: Sendable {
     /// Whether `custom.mlpackage` / `custom.mlmodel` in `folder` overrides the
     /// downloaded stock model. Off only in tests comparing stock RVM directly.
     var allowCustomModel: Bool = true
+    /// Compiles a Core ML model URL. Tests swap this to exercise mid-compile
+    /// swap/removal guards without needing a real `.mlmodel` fixture.
+    var compile: @Sendable (URL) async throws -> URL = { try await MLModel.compileModel(at: $0) }
 
     static let standard = RVMModelStore(
         folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -250,6 +295,10 @@ struct RVMModelStore: Sendable {
     /// official release if it's missing or damaged.
     func modelFile() async throws -> URL {
         if let custom = customModelURL() { return custom }
+        return try await stockModelFile()
+    }
+
+    private func stockModelFile() async throws -> URL {
         let target = folder.appendingPathComponent(fileName)
         if (try? Self.checksum(of: target)) == sha256 { return target }
         let downloaded = try await fetch(remote)
@@ -270,65 +319,101 @@ struct RVMModelStore: Sendable {
         return target
     }
 
-    /// Regular files under `url` (or `url` itself when it's a file), sorted by
+    /// Regular files (including symlinked files and files inside symlinked
+    /// subdirectories) under `url`, or `url` itself when it's a file, sorted by
     /// relative path so `.mlpackage` directories hash and stamp reliably.
     private static func regularFiles(at url: URL) -> [(relative: String, url: URL)] {
+        struct DirID: Hashable {
+            var dev: dev_t
+            var ino: ino_t
+        }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return [] }
         if !isDirectory.boolValue { return [(url.lastPathComponent, url)] }
-        guard let enumerator = FileManager.default.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-        let rootPath = url.standardizedFileURL.path
-        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         var files: [(String, URL)] = []
-        for case let file as URL in enumerator {
-            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-            let full = file.standardizedFileURL.path
-            let relative = full.hasPrefix(prefix) ? String(full.dropFirst(prefix.count)) : file.lastPathComponent
-            files.append((relative, file))
+        var visited = Set<DirID>()
+
+        func walk(_ dir: URL, prefix: String) {
+            var dirStat = stat()
+            if stat(dir.path, &dirStat) == 0 {
+                let id = DirID(dev: dirStat.st_dev, ino: dirStat.st_ino)
+                guard visited.insert(id).inserted else { return }
+            }
+            guard let children = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            for child in children {
+                let name = child.lastPathComponent
+                let relative = prefix.isEmpty ? name : "\(prefix)/\(name)"
+                let resolvedTarget = child.resolvingSymlinksInPath()
+                var targetIsDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: resolvedTarget.path, isDirectory: &targetIsDir) {
+                    if targetIsDir.boolValue {
+                        walk(resolvedTarget, prefix: relative)
+                    } else {
+                        files.append((relative, resolvedTarget))
+                    }
+                } else if (try? child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+                    files.append((relative, child))
+                }
+            }
         }
+
+        walk(url, prefix: "")
         return files.sorted { $0.0 < $1.0 }
     }
 
-    /// Cheap stat signature of a custom `.mlpackage` or `.mlmodel`.
+    /// Cheap stat signature of a custom `.mlpackage` or `.mlmodel`, including
+    /// permissions (`st_mode`) and metadata change time (`st_ctimespec`) so
+    /// `chmod` invalidates cached IDs and fallback markers immediately.
     private static func entryStamp(of url: URL) -> String? {
+        func statPart(_ path: String) -> String? {
+            var info = stat()
+            guard stat(path, &info) == 0 else { return nil }
+            return "\(info.st_ino):\(info.st_size):\(info.st_mode):\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec).\(info.st_ctimespec.tv_nsec)"
+        }
         let files = regularFiles(at: url)
         if files.isEmpty {
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  let date = attributes[.modificationDate] as? Date else { return nil }
-            return "empty-\(date.timeIntervalSince1970)"
+            guard let dirPart = statPart(url.path) else { return nil }
+            return "empty-\(dirPart)"
         }
-        let parts = files.compactMap { entry -> String? in
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: entry.url.path),
-                  let size = attributes[.size] as? Int,
-                  let date = attributes[.modificationDate] as? Date else { return nil }
-            let inode = attributes[.systemFileNumber] as? Int ?? 0
-            return "\(entry.relative):\(inode):\(size):\(date.timeIntervalSince1970)"
+        let parts = files.map { entry -> String in
+            if let part = statPart(entry.url.path) {
+                return "\(entry.relative):\(part)"
+            }
+            return "\(entry.relative):missing"
         }
-        return parts.isEmpty ? nil : parts.joined(separator: "|")
+        return parts.joined(separator: "|")
     }
 
-    /// First 16 hex chars of SHA-256 over the custom model's regular files
-    /// (bounded to the first and last 1 MB per file like `Fingerprint`),
-    /// falling back to hashing `stamp` if a file cannot be read so
-    /// `customModelID()` stays non-nil whenever `hasCustomModel` is true.
-    private static func contentID(of url: URL, stamp: String) -> String {
+    /// First 16 hex chars of SHA-256 over the full contents of every file in a
+    /// custom model (streamed in 256 KB chunks and memoized by `entryStamp`).
+    /// Falls back to hashing `stamp` if a file cannot be read so
+    /// `customModelID()` stays non-nil whenever `hasCustomModel` is true;
+    /// unreadable results are not memoized so fixing permissions takes effect.
+    private static func contentID(of url: URL, stamp: String) -> (id: String, readable: Bool) {
+        let chunkSize = 256 * 1024
         var hasher = SHA256()
         for entry in regularFiles(at: url) {
             hasher.update(data: Data(entry.relative.utf8))
             hasher.update(data: Data([0]))
-            guard let stat = try? FileStat(entry.url),
-                  let fileHash = try? Fingerprint.contentHash(of: entry.url, size: stat.size) else {
+            do {
+                let handle = try FileHandle(forReadingFrom: entry.url)
+                defer { try? handle.close() }
+                while true {
+                    let chunk = try handle.read(upToCount: chunkSize)
+                    guard let chunk, !chunk.isEmpty else { break }
+                    hasher.update(data: chunk)
+                }
+            } catch {
                 let fallback = SHA256.hash(data: Data(stamp.utf8)).map { String(format: "%02x", $0) }.joined()
-                return String(fallback.prefix(16))
+                return (String(fallback.prefix(16)), false)
             }
-            hasher.update(data: Data("\(stat.size)-\(fileHash)".utf8))
         }
         let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        return String(hex.prefix(16))
+        return (String(hex.prefix(16)), true)
     }
 
     private final class CustomIDCache: @unchecked Sendable {
@@ -339,8 +424,14 @@ struct RVMModelStore: Sendable {
             let key = url.path
             if let hit = lock.withLock({ entries[key] }), hit.stamp == stamp { return hit.id }
             let computed = RVMModelStore.contentID(of: url, stamp: stamp)
-            lock.withLock { entries[key] = (stamp, computed) }
-            return computed
+            lock.withLock {
+                if computed.readable {
+                    entries[key] = (stamp, computed.id)
+                } else {
+                    entries.removeValue(forKey: key)
+                }
+            }
+            return computed.id
         }
     }
 
@@ -348,12 +439,42 @@ struct RVMModelStore: Sendable {
 
     /// The model compiled for this Mac (about a second) and loaded for the
     /// GPU, the fastest here: 18 ms a frame against 30 on the Neural Engine.
-    /// The caller deletes `compiled` when it's done with the model.
-    func loadModel() async throws -> (model: MLModel, compiled: URL) {
-        let compiled = try await MLModel.compileModel(at: try await modelFile())
+    /// When `expectedCustomModelID` is set, the custom model is pinned across
+    /// compilation (throwing `MediaError.fileChanged` if removed or swapped
+    /// rather than loading stock or another custom model). The caller deletes
+    /// `compiled` when it's done with the model.
+    func loadModel(expectedCustomModelID: String? = nil) async throws -> (model: MLModel, compiled: URL, usedCustom: Bool) {
         let configuration = MLModelConfiguration()
         configuration.computeUnits = .cpuAndGPU
-        return (try MLModel(contentsOf: compiled, configuration: configuration), compiled)
+        if let expected = expectedCustomModelID {
+            guard let custom = customModelURL(),
+                  let beforeStamp = Self.entryStamp(of: custom),
+                  Self.customIDCache.id(for: custom, stamp: beforeStamp) == expected else {
+                throw MediaError.fileChanged("RVM model")
+            }
+            let compiled = try await compile(custom)
+            guard customModelURL() == custom,
+                  Self.entryStamp(of: custom) == beforeStamp,
+                  customModelID() == expected else {
+                try? FileManager.default.removeItem(at: compiled)
+                throw MediaError.fileChanged("RVM model")
+            }
+            do {
+                return (try MLModel(contentsOf: compiled, configuration: configuration), compiled, true)
+            } catch {
+                try? FileManager.default.removeItem(at: compiled)
+                throw error
+            }
+        }
+        let custom = customModelURL()
+        let file = try await (custom != nil ? custom! : stockModelFile())
+        let compiled = try await compile(file)
+        do {
+            return (try MLModel(contentsOf: compiled, configuration: configuration), compiled, custom != nil)
+        } catch {
+            try? FileManager.default.removeItem(at: compiled)
+            throw error
+        }
     }
 }
 
@@ -469,8 +590,10 @@ final class RVMRunner: @unchecked Sendable {
         CVPixelBufferLockBaseAddress(alpha, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(alpha, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(alpha) else { return nil }
+        let width = CVPixelBufferGetWidth(alpha), height = CVPixelBufferGetHeight(alpha)
         let stride = CVPixelBufferGetBytesPerRow(alpha)
         let x = Int(content.minX), y = Int(content.minY), w = Int(content.width), h = Int(content.height)
+        guard x >= 0, y >= 0, w > 0, h > 0, x + w <= width, y + h <= height, stride >= x + w else { return nil }
         var out = [UInt8](repeating: 0, count: w * h)
         out.withUnsafeMutableBytes { raw in
             for row in 0..<h { memcpy(raw.baseAddress! + row * w, base + (y + row) * stride + x, w) }

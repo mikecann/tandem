@@ -313,7 +313,7 @@ enum RenderPlanner {
                     if assets?.matteURL(for: item, cutout: cutout, covering: played) != nil {
                         videoSegments.append(matte)
                         if assets?.matteIsStandIn(for: item, cutout: cutout, covering: played) == true {
-                            warnings.add("The cutout matte for \(item.path) is still being remade with the clean plate; this uses the one before it.")
+                            warnings.add("Using the previous cutout matte for \(item.path); the current matte isn't ready yet.")
                         }
                     } else {
                         // Per clip: while a long take is matted stretch by stretch, some of

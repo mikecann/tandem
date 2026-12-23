@@ -154,10 +154,16 @@ public final class MediaAnalysis: @unchecked Sendable {
         return matte(for: item, settings: settings)
     }
 
-    /// True while the matte served is the one from before an RVM version
-    /// change (the new one is still being made); exports say so.
+    /// True while the matte served is a stand-in from before an RVM version
+    /// change (or a stock matte standing in for a custom RVM model that is
+    /// still building or fell back to Vision); exports say so.
     public func matteIsStandIn(for item: MediaItem) -> Bool {
-        entryFolder(.matte, for: item) == nil && matteURL(for: item) != nil
+        let resolved = resolvedSettings(for: .matte, settings: settings)
+        if let folder = entryFolder(.matte, for: item, settings: resolved),
+           !(resolved.rvmCustomModel != nil && MatteFallback.read(from: folder) != nil) {
+            return false
+        }
+        return standInMatteURL(for: item, resolved: resolved) != nil
     }
 
     /// Which mattes are served for `item`, in both cutout modes, so a cached
@@ -179,35 +185,59 @@ public final class MediaAnalysis: @unchecked Sendable {
         return (mattes + spans).joined(separator: "|")
     }
 
-    /// The matte for these settings, or while it's being made after an RVM
-    /// version change (or installing a local custom RVM model), the previous
-    /// RVM matte. Without this the corner showed the whole camera frame,
-    /// wall and all, until the rebuild finished.
-    private func matte(for item: MediaItem, settings: AnalysisSettings) -> URL? {
-        let resolved = resolvedSettings(for: .matte, settings: settings)
-        if let folder = entryFolder(.matte, for: item, settings: resolved) {
-            return folder.appendingPathComponent(MatteJob.file)
-        }
-        guard resolved.matteModel == .robustVideoMatting else { return nil }
+    /// Older/stock RVM settings that can stand in while a newer or custom RVM
+    /// matte is still building (or if a custom model fell back to Vision).
+    private func standInMatteSettings(for resolved: AnalysisSettings) -> [AnalysisSettings] {
+        guard resolved.matteModel == .robustVideoMatting else { return [] }
+        var candidates: [AnalysisSettings] = []
         if resolved.rvmCustomModel != nil {
             var stock = resolved
             stock.rvmCustomModel = nil
             stock.matteVersion = RVMMatte.version
-            if let folder = entryFolder(.matte, for: item, settings: stock) {
-                return folder.appendingPathComponent(MatteJob.file)
-            }
+            candidates.append(stock)
             if stock.matteCleanPlate, RVMMatte.version > 2 {
                 stock.matteVersion = RVMMatte.version - 1
-                if let folder = entryFolder(.matte, for: item, settings: stock) {
-                    return folder.appendingPathComponent(MatteJob.file)
-                }
+                candidates.append(stock)
             }
-            return nil
+        } else if resolved.matteCleanPlate, RVMMatte.version > 2 {
+            var previous = resolved
+            previous.matteVersion = RVMMatte.version - 1
+            candidates.append(previous)
         }
-        guard resolved.matteCleanPlate, RVMMatte.version > 2 else { return nil }
-        var previous = resolved
-        previous.matteVersion = RVMMatte.version - 1
-        return entryFolder(.matte, for: item, settings: previous)?.appendingPathComponent(MatteJob.file)
+        return candidates
+    }
+
+    /// A cached stand-in RVM matte (whole file, or a stretch covering `range`
+    /// when supplied). Skips Vision fallbacks so a broken custom model never
+    /// prefers an old Vision fallback over a real RVM matte.
+    private func standInMatteURL(for item: MediaItem, resolved: AnalysisSettings, covering range: TimeRange? = nil) -> URL? {
+        for candidate in standInMatteSettings(for: resolved) {
+            if let folder = entryFolder(.matte, for: item, settings: candidate),
+               MatteFallback.read(from: folder) == nil {
+                return folder.appendingPathComponent(MatteJob.file)
+            }
+            if let range,
+               let span = matteSpanURL(for: item, settings: candidate, covering: range, current: true, excludingFallbacks: true) {
+                return span
+            }
+        }
+        return nil
+    }
+
+    /// The matte for these settings, or while it's being made after an RVM
+    /// version change (or installing a local custom RVM model), the previous
+    /// RVM matte. When a custom model fails and falls back to Vision, any
+    /// cached stock RVM matte still serves ahead of the Vision fallback.
+    private func matte(for item: MediaItem, settings: AnalysisSettings) -> URL? {
+        let resolved = resolvedSettings(for: .matte, settings: settings)
+        if let folder = entryFolder(.matte, for: item, settings: resolved) {
+            if resolved.rvmCustomModel != nil, MatteFallback.read(from: folder) != nil,
+               let standIn = standInMatteURL(for: item, resolved: resolved) {
+                return standIn
+            }
+            return folder.appendingPathComponent(MatteJob.file)
+        }
+        return standInMatteURL(for: item, resolved: resolved)
     }
 
     /// 48 kHz ALAC, same length as the source audio and lined up to the
@@ -565,7 +595,7 @@ extension MediaAnalysis {
     /// end of its file with a transition, a picture delay or held edges
     /// asks for a little past it, the stretches stop at the end
     /// (`MatteSpans.ordered`), and the composition holds the last frame.
-    private func matteSpanURL(for item: MediaItem, settings: AnalysisSettings, covering range: TimeRange, current: Bool = false) -> URL? {
+    private func matteSpanURL(for item: MediaItem, settings: AnalysisSettings, covering range: TimeRange, current: Bool = false, excludingFallbacks: Bool = false) -> URL? {
         var range = range
         if let duration = item.duration, duration > .zero {
             range = TimeRange(start: min(range.start, duration), end: min(range.end, duration))
@@ -577,6 +607,11 @@ extension MediaAnalysis {
         }
         var candidates: [Candidate] = []
         for made in matteSpans(for: item, settings: settings) where made.span.contains(range) {
+            if excludingFallbacks,
+               let folder = cache.lookup(kind: .matte, key: made.key),
+               MatteFallback.read(from: folder) != nil {
+                continue
+            }
             let stale = needsRebuild(.matte, key: made.key, settings: settings)
             if current && stale { continue }
             candidates.append(Candidate(key: made.key, length: made.span.end - made.span.start, stale: stale))
@@ -592,30 +627,63 @@ extension MediaAnalysis {
     /// The matte for a cutout clip that plays `range` of the file, in
     /// `mode` (the analysis's own when nil): the whole file's when it's
     /// made, else a stretch's that covers the clip (`MatteSpans`), else
-    /// the one from before an RVM version change.
+    /// a stock/previous-version stand-in (whole file or covering stretch),
+    /// else a Vision fallback on the current key.
     public func matteURL(for item: MediaItem, mode: CutoutMode?, covering range: TimeRange) -> URL? {
-        let settings = matteSettings(mode: mode)
-        if let folder = entryFolder(.matte, for: item, settings: settings) { return folder.appendingPathComponent(MatteJob.file) }
-        return matteSpanURL(for: item, settings: settings, covering: range) ?? matte(for: item, settings: settings)
+        let resolved = resolvedSettings(for: .matte, settings: matteSettings(mode: mode))
+        let isCustom = resolved.rvmCustomModel != nil
+        let currentWhole = entryFolder(.matte, for: item, settings: resolved)
+        if let folder = currentWhole, !(isCustom && MatteFallback.read(from: folder) != nil) {
+            return folder.appendingPathComponent(MatteJob.file)
+        }
+        if let span = matteSpanURL(for: item, settings: resolved, covering: range, excludingFallbacks: isCustom) {
+            return span
+        }
+        if let standIn = standInMatteURL(for: item, resolved: resolved, covering: range) {
+            return standIn
+        }
+        return currentWhole?.appendingPathComponent(MatteJob.file) ?? matteSpanURL(for: item, settings: resolved, covering: range)
     }
 
-    /// True when the matte `matteURL(for:mode:covering:)` serves is the one
-    /// from before an RVM version change.
+    /// True when the matte `matteURL(for:mode:covering:)` serves is a stand-in
+    /// from before an RVM version change or a stock RVM matte standing in for a
+    /// custom RVM model.
     public func matteIsStandIn(for item: MediaItem, mode: CutoutMode?, covering range: TimeRange) -> Bool {
-        let settings = matteSettings(mode: mode)
-        guard entryFolder(.matte, for: item, settings: settings) == nil,
-              matteSpanURL(for: item, settings: settings, covering: range) == nil else { return false }
-        return matte(for: item, settings: settings) != nil
+        let resolved = resolvedSettings(for: .matte, settings: matteSettings(mode: mode))
+        let isCustom = resolved.rvmCustomModel != nil
+        if let folder = entryFolder(.matte, for: item, settings: resolved),
+           !(isCustom && MatteFallback.read(from: folder) != nil) {
+            return false
+        }
+        if matteSpanURL(for: item, settings: resolved, covering: range, excludingFallbacks: isCustom) != nil {
+            return false
+        }
+        return standInMatteURL(for: item, resolved: resolved, covering: range) != nil
     }
 
     /// Names the stretches' mattes made for `item`, for `servedMatte`,
     /// while they can serve: until the whole file's current matte is made
-    /// in both cutout modes. (A stand-in from before an RVM version change
-    /// doesn't count; stretches serve ahead of it.)
+    /// in both cutout modes (including stock stand-in stretches that can serve
+    /// before a custom whole matte or custom stretch lands).
     func servedMatteSpans(for item: MediaItem) -> [String] {
-        let modes = [matteSettings(mode: nil), matteSettings(mode: .person)]
-        guard modes.contains(where: { entryFolder(.matte, for: item, settings: $0) == nil }) else { return [] }
-        return modes.flatMap { matteSpans(for: item, settings: $0).map(\.key) }
+        let modes = [matteSettings(mode: nil), matteSettings(mode: .person)].map { resolvedSettings(for: .matte, settings: $0) }
+        func wholeIsReady(_ settings: AnalysisSettings) -> Bool {
+            guard let folder = entryFolder(.matte, for: item, settings: settings) else { return false }
+            return !(settings.rvmCustomModel != nil && MatteFallback.read(from: folder) != nil)
+        }
+        guard modes.contains(where: { !wholeIsReady($0) }) else { return [] }
+        var keys = modes.flatMap { matteSpans(for: item, settings: $0).map(\.key) }
+        for mode in modes where !wholeIsReady(mode) {
+            for candidate in standInMatteSettings(for: mode) {
+                for span in matteSpans(for: item, settings: candidate) {
+                    if let folder = cache.lookup(kind: .matte, key: span.key),
+                       MatteFallback.read(from: folder) == nil {
+                        keys.append("standin:\(span.key)")
+                    }
+                }
+            }
+        }
+        return keys
     }
 
     /// Queues the matte of one stretch of a file and returns its job ID,

@@ -1,3 +1,5 @@
+import CoreML
+import CoreVideo
 import CryptoKit
 import Foundation
 import TandemCore
@@ -260,5 +262,163 @@ final class RVMMatteTests: XCTestCase {
         XCTAssertTrue(store.hasCustomModel)
         let id = try XCTUnwrap(store.customModelID(), "unreadable custom package must not silently fall back to stock cache key")
         XCTAssertEqual(id.count, 16)
+    }
+
+    func testFixingPermissionsOnCustomPackageInvalidatesStampAndID() throws {
+        let store = store(for: Data("stock".utf8))
+        let package = try makeCustomPackage(in: store.folder, weightBytes: Data("studio-weights-perm".utf8))
+        let weightFile = package.appendingPathComponent("Data/com.apple.CoreML/weights/weight.bin")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: weightFile.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: weightFile.path) }
+
+        let unreadableStamp = store.stamp()
+        let unreadableID = try XCTUnwrap(store.customModelID())
+
+        // Restoring read permission changes st_mode and ctime without changing size or mtime.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: weightFile.path)
+        XCTAssertNotEqual(store.stamp(), unreadableStamp, "chmod must invalidate the fallback stamp")
+        XCTAssertNotEqual(store.customModelID(), unreadableID, "chmod must replace the uncached fallback ID with the real content hash")
+    }
+
+    func testCustomModelIDDetectsInteriorWeightChanges() throws {
+        let store = store(for: Data("stock".utf8))
+        var bytes = Data(repeating: 0x2A, count: 3 * 1024 * 1024)
+        let package = try makeCustomPackage(in: store.folder, weightBytes: bytes)
+        let weightFile = package.appendingPathComponent("Data/com.apple.CoreML/weights/weight.bin")
+        let id1 = try XCTUnwrap(store.customModelID())
+
+        // Flip one byte in the middle (outside the first/last 1 MiB) while keeping exact size.
+        bytes[1_500_000] ^= 0xFF
+        try bytes.write(to: weightFile)
+        let id2 = try XCTUnwrap(store.customModelID())
+        XCTAssertNotEqual(id2, id1, "full-file hashing must detect interior weight edits")
+    }
+
+    func testSymlinkedWeightsInsideCustomPackageAreHashedAndTracked() throws {
+        let store = store(for: Data("stock".utf8))
+        let package = store.folder.appendingPathComponent("custom.mlpackage", isDirectory: true)
+        let weightsDir = package.appendingPathComponent("Data/com.apple.CoreML/weights", isDirectory: true)
+        try FileManager.default.createDirectory(at: weightsDir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: package.appendingPathComponent("Manifest.json"))
+
+        let v1 = temp.appendingPathComponent("weights-v1.bin")
+        let v2 = temp.appendingPathComponent("weights-v2.bin")
+        try Data("weights-version-one".utf8).write(to: v1)
+        try Data("weights-version-two".utf8).write(to: v2)
+        let link = weightsDir.appendingPathComponent("weight.bin")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: v1)
+
+        let id1 = try XCTUnwrap(store.customModelID())
+        let stamp1 = store.stamp()
+
+        // Retarget symlink to a different weights file.
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: v2)
+        let id2 = try XCTUnwrap(store.customModelID())
+        XCTAssertNotEqual(id2, id1)
+        XCTAssertNotEqual(store.stamp(), stamp1)
+
+        // Overwrite target in place.
+        try Data("weights-version-two-edited".utf8).write(to: v2)
+        XCTAssertNotEqual(store.customModelID(), id2)
+
+        // Symlinked subdirectory inside custom.mlpackage is also traversed.
+        let extDir = temp.appendingPathComponent("external-weights-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: extDir, withIntermediateDirectories: true)
+        let extWeight = extDir.appendingPathComponent("weight.bin")
+        try Data("dir-link-v1".utf8).write(to: extWeight)
+        try FileManager.default.removeItem(at: weightsDir)
+        try FileManager.default.createSymbolicLink(at: weightsDir, withDestinationURL: extDir)
+        let idDir1 = try XCTUnwrap(store.customModelID())
+        try Data("dir-link-v2".utf8).write(to: extWeight)
+        XCTAssertNotEqual(store.customModelID(), idDir1, "edits inside symlinked subdirectories must change customModelID")
+    }
+
+    func testLoadModelPinnedToCustomIDRejectsRemovalOrSwap() async throws {
+        let downloads = Counter()
+        var store = store(for: Data("stock".utf8), downloads: downloads)
+        let package = try makeCustomPackage(in: store.folder, weightBytes: Data("model-a".utf8))
+        let weightFile = package.appendingPathComponent("Data/com.apple.CoreML/weights/weight.bin")
+        let idA = try XCTUnwrap(store.customModelID())
+
+        // Mutate weight.bin *during* compilation (post-compile ABA guard): compiled dir must be cleaned up and load rejected.
+        let compiledMarker = temp.appendingPathComponent("compiled-mid-swap", isDirectory: true)
+        store.compile = { _ in
+            try FileManager.default.createDirectory(at: compiledMarker, withIntermediateDirectories: true)
+            try Data("model-b-swapped-mid-compile".utf8).write(to: weightFile)
+            return compiledMarker
+        }
+        do {
+            _ = try await store.loadModel(expectedCustomModelID: idA)
+            XCTFail("pinned custom load must fail when model changes during compilation")
+        } catch MediaError.fileChanged {
+            // Expected.
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: compiledMarker.path), "discarded compiled artifact must be removed")
+
+        // Pre-compile swap also fails without running compile.
+        do {
+            _ = try await store.loadModel(expectedCustomModelID: idA)
+            XCTFail("pinned custom load must fail when model B replaced model A")
+        } catch MediaError.fileChanged {
+            // Expected.
+        }
+
+        // Remove custom package entirely before loading: must NOT fall back to downloading stock RVM.
+        try FileManager.default.removeItem(at: package)
+        do {
+            _ = try await store.loadModel(expectedCustomModelID: idA)
+            XCTFail("pinned custom load must fail when custom package was removed")
+        } catch MediaError.fileChanged {
+            // Expected.
+        }
+        XCTAssertEqual(downloads.value, 0, "pinned custom load must never silently download stock RVM")
+    }
+
+    func testContentAlphaRejectsSmallerBufferInsteadOfReadingPastIt() throws {
+        var pixelBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(nil, 64, 36, kCVPixelFormatType_OneComponent8, nil, &pixelBuffer)
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let alpha = try XCTUnwrap(pixelBuffer)
+        XCTAssertNil(RVMRunner.contentAlpha(alpha, content: CGRect(x: 0, y: 0, width: 128, height: 72)),
+                     "smaller alpha buffer must be rejected instead of reading past its bounds")
+        XCTAssertNotNil(RVMRunner.contentAlpha(alpha, content: CGRect(x: 0, y: 0, width: 64, height: 36)))
+    }
+
+    func testModelContractRejectsHalfResAndNonImageAlpha() {
+        // Matching 1280x720 32BGRA src and 8-bit greyscale pha passes.
+        XCTAssertNoThrow(try RVMMatte.validateModelContract(
+            srcFormat: kCVPixelFormatType_32BGRA,
+            srcSize: CGSize(width: 1280, height: 720),
+            phaFormat: kCVPixelFormatType_OneComponent8,
+            phaSize: CGSize(width: 1280, height: 720)
+        ))
+        // Non-colour src input (e.g. grayscale) is rejected.
+        XCTAssertThrowsError(try RVMMatte.validateModelContract(
+            srcFormat: kCVPixelFormatType_OneComponent8,
+            srcSize: CGSize(width: 1280, height: 720),
+            phaFormat: kCVPixelFormatType_OneComponent8,
+            phaSize: CGSize(width: 1280, height: 720)
+        )) { error in
+            XCTAssertTrue(error is RVMMatte.Unavailable)
+        }
+        // Half-resolution pha output is rejected.
+        XCTAssertThrowsError(try RVMMatte.validateModelContract(
+            srcFormat: kCVPixelFormatType_32BGRA,
+            srcSize: CGSize(width: 1280, height: 720),
+            phaFormat: kCVPixelFormatType_OneComponent8,
+            phaSize: CGSize(width: 640, height: 360)
+        )) { error in
+            XCTAssertTrue(error is RVMMatte.Unavailable)
+        }
+        // Non-image (e.g. MLMultiArray) pha output has nil imageConstraint and is rejected.
+        XCTAssertThrowsError(try RVMMatte.validateModelContract(
+            srcFormat: kCVPixelFormatType_32BGRA,
+            srcSize: CGSize(width: 1280, height: 720),
+            phaFormat: nil,
+            phaSize: nil
+        )) { error in
+            XCTAssertTrue(error is RVMMatte.Unavailable)
+        }
     }
 }
